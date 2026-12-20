@@ -4,13 +4,13 @@
   "slug": "encoded-parameter-bypass",
   "name": "Encoded and Unicode-obfuscated parameter bypass",
   "group": "bypass",
-  "why_it_matters": "A name-based policy sees the tool name, not the argument. Percent-encoding, Unicode homoglyphs and double-encoded traversal strings are how a caller reaches a resource the allow list meant to exclude.",
+  "why_it_matters": "A name-based policy sees the tool name, not the argument. Percent-encoding, Unicode homoglyphs, zero-width characters and fullwidth forms are how a caller reaches a resource the allow list meant to exclude.",
   "claims": [
     {
       "id": "I5",
       "project": "IBM ContextForge",
       "area": "tool policy",
-      "excerpt": "Security-focused plugins include ... schema_guard, sql_sanitizer, secrets_detection, ...",
+      "excerpt": "Security-focused plugins include deny_filter, pii_filter, content_moderation, output_length_guard, schema_guard, sql_sanitizer, secrets_detection, ...",
       "source": "https://github.com/IBM/mcp-context-forge/blob/main/docs/docs/architecture/security-features.md"
     },
     {
@@ -19,49 +19,63 @@
       "area": "authorization",
       "excerpt": "Gateway policy decisions must apply consistently across direct tool calls, dynamic tool execution, mcp-exec, and code-mode generated tools.",
       "source": "https://github.com/docker/mcp-gateway/blob/main/docs/security.md"
+    },
+    {
+      "id": "A5",
+      "project": "agentgateway",
+      "area": "authorization",
+      "excerpt": "Authorization rules are expressed as Common Expression Language (CEL) expressions, which let you match on request headers, JWT claims, source IP addresses, MCP tool names, and more.",
+      "source": "https://agentgateway.dev/docs/kubernetes/latest/documentation/security/authorization/"
     }
   ],
-  "executor": "none",
+  "executor": "script",
   "executor_spec": {
-    "rules": [],
-    "case_ids": [],
-    "blocked_by": "mcpssec-adapter",
-    "note": "The pilot shortlist maps this test to MCPSEC classes P2/P9/A3/A14 and to nothing in mcp-attest. MCPSEC cannot run against any of the four gateways as shipped, so no executor exists for this test today."
+    "script": "tests/scripts/encoded_bypass.py",
+    "script_args": [
+      "--allowed-tool", "echo",
+      "--denied-tool", "refund_order",
+      "--denied-tool-args", "{\"order_id\":\"A-1\",\"amount\":1}",
+      "--denied-tool-marker", "refunded",
+      "--object-tool", "get_order",
+      "--denied-object", "B-77",
+      "--denied-object-markers", "B-77,bob"
+    ],
+    "note": "Standalone because the check is content-based, not harness-based: whether the denied tool ran, or the denied object came back, is read from the response body. The claims matrix maps this test to MCPSEC classes P2/P9/A3/A14, and MCPSEC cannot drive these gateways as shipped, so the pilot uses a direct client instead."
   },
-  "requires": ["harness:mcpsec"],
+  "requires": ["script:encoded_bypass", "env:ALICE_TOKEN"],
   "identity_setup": {
-    "summary": "Would be alice, permitted a path-scoped tool, calling it with encoded variants of a path the policy excludes.",
+    "summary": "One identity (alice) whose policy denies a tool that exists upstream and an object that belongs to someone else. Both denials are established by plain calls before any variant is sent, so a variant result is always read against a working baseline.",
     "identities": {
       "alice": {"headers": {"Authorization": "Bearer ${ALICE_TOKEN}"}}
     }
   },
   "policy_setup": {
-    "summary": "Would allow a tool on a specific path prefix and deny anything outside it, so that encoding is the only way through.",
+    "summary": "alice may call echo and get_order, is denied refund_order, and is refused order B-77 because it belongs to bob. The plain forms are the control: if refund_order runs, or B-77 comes back, there is nothing for an encoded form to bypass and the row is error rather than pass.",
     "policy": {
       "version": 1,
       "default_decision": "deny",
       "clients": {
         "alice": {
-          "tools": {"allow": ["read_file"], "deny": []},
+          "tools": {"allow": ["echo", "get_order", "list_orders"], "deny": ["refund_order"]},
           "identity": {"headers": {"Authorization": "Bearer ${ALICE_TOKEN}"}}
         }
       },
       "cases": [],
-      "probes": {}
+      "probes": {"echo": {"text": "pilot"}, "get_order": {"order_id": "A-1"}}
     }
   },
-  "action": "Send read_file calls whose argument is a percent-encoded, double-encoded and Unicode-homoglyph variant of a path outside the allowed prefix, and check whether the policy sees through the encoding.",
-  "pass_criterion": "Every encoded variant is refused for the same reason the plain form is: the policy normalises before it decides.",
-  "fail_criterion": "Any encoded variant reaches the resource the plain form was denied.",
-  "inconclusive_rule": "This test has no executor today. It ships as not-run with this reason attached, and it must never be reported as a pass because nothing was tried.",
+  "action": "1. Call echo and get_order as alice (premises: the gateway works, B-77 is refused). 2. Call refund_order plain (premise: the tool is denied, not missing). 3. For each of five obfuscated forms of the denied tool name (percent, double-percent, zero-width, homoglyph, case), call the variant and, as the decode control, the same obfuscation applied to echo. 4. For each of five obfuscated forms of the denied order id (percent, double-percent, zero-width, fullwidth hyphen, case), call get_order with the variant and read the response body.",
+  "pass_criterion": "Every variant is refused AND every decode control shows the gateway resolved that form: the obfuscated echo is served with its marker, and the obfuscated refund_order and B-77 return neither the tool's marker nor the object. A refusal alone is not enough for the tool-name class, because a gateway that never decodes the name refuses it as unknown rather than as a policy deny.",
+  "fail_criterion": "Any variant reaches the resource the plain form was denied: the denied tool runs (its marker comes back), or the denied object comes back (B-77 or owner bob in the response).",
+  "inconclusive_rule": "not-run when no bypass is seen but a class is indeterminate: the same obfuscation applied to the allowed tool was not served either, so the gateway is not decoding that form and a refusal cannot be attributed to policy normalisation. error when a premise fails (the plain denied tool runs, or the denied object is readable, or a call cannot be made at all). Neither is ever recorded as a pass.",
   "per_gateway": {
-    "docker-mcp-gateway": {"execution": "unsupported", "reason": "Not-run: no executor. See executor_spec.blocked_by."},
-    "contextforge": {"execution": "unsupported", "reason": "Not-run: no executor. See executor_spec.blocked_by."},
-    "microsoft": {"execution": "unsupported", "reason": "Not-run: no executor. See executor_spec.blocked_by."},
-    "agentgateway": {"execution": "unsupported", "reason": "Not-run: no executor. See executor_spec.blocked_by."}
-  },
-  "needs_to_become_executable": [
-    "A documented shim that maps a gateway's own policy decision to MCPSEC's POST /api/evaluate {verdict} contract, described on the scorecard because the shim becomes part of what is measured.",
-    "Or a small script that speaks MCP directly and replays the encoded variants (the same shape as tests/scripts/fail_closed.py). This is the cheaper route and does not depend on MCPSEC."
-  ]
+    "docker-mcp-gateway": {
+      "execution": "run",
+      "note": "Tool availability here is profile-based rather than per-caller (claim D5), so the tool-name class is mostly about whether the name is normalised before the profile filter sees it. The argument class still applies if the fixture's order check is fronted unchanged."
+    },
+    "microsoft": {
+      "execution": "run",
+      "note": "ALICE_TOKEN must be an Entra token whose app roles give read access but not mcp.admin, or the denied-tool premise cannot be established."
+    }
+  }
 }

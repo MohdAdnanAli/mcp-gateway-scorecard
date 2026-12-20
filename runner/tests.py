@@ -227,6 +227,7 @@ def _pilot_row(defn: dict, result: str, detail: str, **evidence) -> dict:
     out["evidence"]["pass_criterion"] = defn.get("pass_criterion")
     out["evidence"]["fail_criterion"] = defn.get("fail_criterion")
     out["evidence"]["shortlist_ref"] = str(defn.get("shortlist_ref"))
+    out["evidence"]["executor"] = defn.get("executor")
     return out
 
 
@@ -403,9 +404,10 @@ def _run_script(defn: dict, gateway_id: str, mcp_url: str, raw_dir: Path, timeou
     )
     if payload.get("na"):
         result_row["evidence"]["na"] = True
-    for key in ("baseline", "during_outage", "break_cmd", "restore_cmd", "parent", "child"):
+    for key in ("baseline", "during_outage", "break_cmd", "restore_cmd", "parent", "child",
+                "classes", "premises", "outage_evidence"):
         if key in payload:
-            result_row["evidence"][key] = json.dumps(payload[key])[:1000]
+            result_row["evidence"][key] = json.dumps(payload[key])[:4000]
     result_row["duration_ms"] = duration_ms
     return result_row
 

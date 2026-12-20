@@ -154,7 +154,10 @@ function PilotTable({ data }: { data: ScorecardData }) {
               <tr key={id}>
                 <td style={{ padding: "10px 12px", borderBottom: `1px solid ${colours.line}`, fontWeight: 600 }}>
                   {id} {first.test_name}
-                  <small style={{ display: "block", fontWeight: 400, opacity: 0.6 }}>{first.group}</small>
+                  <small style={{ display: "block", fontWeight: 400, opacity: 0.6 }}>
+                    {first.group}
+                    {first.evidence?.executor ? ` · ${first.evidence.executor}` : ""}
+                  </small>
                 </td>
                 {gateways.map((g) => (
                   <td key={g} style={{ padding: "10px 12px", borderBottom: `1px solid ${colours.line}` }}>

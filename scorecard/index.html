@@ -204,7 +204,9 @@ function renderPilot(data) {
   for (const id of order) {
     const r = meta.get(id);
     html += '<tr><td class="gw">' + esc(id) + " " + esc(r.test_name || "") +
-      "<small>" + esc(r.group || "") + "</small></td>";
+      "<small>" + esc(r.group || "") +
+      (r.evidence && r.evidence.executor ? " · " + esc(r.evidence.executor) : "") +
+      "</small></td>";
     for (const g of gateways) {
       const rec = map.get(g);
       html += "<td>" + pilotCell((rec.results || []).find((x) => x.test_id === id)) + "</td>";

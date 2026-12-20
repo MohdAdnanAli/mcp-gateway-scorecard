@@ -50,7 +50,7 @@ Specifically:
 | Microsoft MCP Gateway | Kubernetes-native; the Compose profile is expected to fail readiness | A kind cluster, or accept the row as `not-run` |
 | Pilot tests (12) | Written and wired; **never executed**. `tests list` prints what each needs. | A Docker host, mcp-attest, per-gateway identity tokens, a test IdP |
 | P08 fail-closed script | Exercised against stub gateways for every verdict path; never against a real gateway | A gateway plus a breakable dependency |
-| P11 encoded bypass | No executor exists (MCPSEC-only in the shortlist) | A shim or a script, neither written |
+| P11 encoded bypass | Script written and exercised against stub gateways; never against a real gateway | A gateway whose policy denies a tool and an object |
 | P12 delegation monotonicity | Script exercised; N/A for three of four gateways by design | A gateway with a token-chain story |
 | GitHub Actions workflow | YAML validates; never executed on GitHub | A push to a repo with Pages enabled |
 | Action pins | Major tags (`@v4`, `@v5`), not commit SHAs | Pin by SHA if you need supply-chain guarantees |
@@ -131,10 +131,10 @@ python3 -m runner tests run --gateway agentgateway
 ```
 
 Nine run through mcp-attest, with the definition's policy written out per test.
-P08 (fail-closed) and P12 (delegation monotonicity) are standalone scripts, because
-one has to break a dependency and the other needs two tokens with a stated
-relationship. P11 has no executor: the shortlist maps it to MCPSEC only, and MCPSEC
-cannot drive these gateways as shipped.
+P08 (fail-closed), P11 (encoded parameter bypass) and P12 (delegation monotonicity)
+are standalone scripts: one has to break a dependency, one decides by reading
+response bodies rather than by a harness verdict, and one needs two tokens with a
+stated relationship.
 
 Pilot rows use `harness.id = "pilot"` rather than borrowing `mcp-attest`, because a
 row produced by a script must not be labelled as harness output. Everything else

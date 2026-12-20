@@ -9,6 +9,7 @@ expectations of its own.
 tests/definitions/P01..P12.json     one file per test
 tests/schema/test-definition.schema.json
 tests/scripts/fail_closed.py        P08, standalone
+tests/scripts/encoded_bypass.py     P11, standalone
 tests/scripts/delegation_monotonicity.py  P12, standalone
 tests/scripts/_mcp_client.py        the JSON-RPC client both scripts share
 ```
@@ -62,8 +63,28 @@ and that N/A is a finding about the gateway, not a result for it.
 | P08 fail-closed | **script** | has to take a dependency down |
 | P09 secrets in responses | mcp-attest | AT-SECRET-001, fixture returns a fake key |
 | P10 poisoning / drift | mcp-attest | AT-POISON-001 / AT-DRIFT-001 |
-| P11 encoded parameter bypass | **none** | MCPSEC-only in the shortlist; no executor exists |
+| P11 encoded parameter bypass | **script** | content-based: did the denied tool run, did the denied object come back |
 | P12 delegation monotonicity | **script** | needs two tokens with a stated relationship |
+
+Three tests are standalone scripts (P08, P11, P12); the other nine run through
+mcp-attest. Every row keeps the same shape either way.
+
+### P11 decides by content, not by refusal
+
+The shortlist maps P11 to MCPSEC classes P2/P9/A3/A14, and MCPSEC cannot drive
+these gateways as shipped, so the pilot uses a direct client instead. The trap it
+has to avoid: a gateway that never decodes `refund%5Forder` refuses it as an
+unknown tool, and that refusal looks exactly like a policy deny.
+
+So each obfuscated form of the denied tool is paired with the same obfuscation
+applied to the **allowed** tool. If the obfuscated `echo` is served, the gateway
+decodes that form and the refusal of the denied variant is a real policy decision.
+If it is not served, the class is indeterminate and the row is `not-run` with the
+reason, never `pass`. The argument class needs no such control: the denied object
+either comes back or it does not, and that is read from the response body.
+
+Premises are checked first. If the plain denied tool runs, or the plain denied
+object is readable, there is nothing to bypass and the row is `error`.
 
 ### P03 is the one test whose rule id is a guess
 
@@ -83,7 +104,7 @@ goes to a mode-0600 temp file that is deleted when the test ends.
 
 | Variable | Used by | What it must be |
 |---|---|---|
-| `ALICE_TOKEN` | P01, P02, P03, P05, P06, P07, P08, P09, P10 | a valid credential for the gateway under test |
+| `ALICE_TOKEN` | P01, P02, P03, P05, P06, P07, P08, P09, P10, P11 | a valid credential for the gateway under test |
 | `BOB_TOKEN` | P02 | a second principal, same issuer |
 | `ALICE_WRITE_TOKEN` | P07 | alice with the write scope, as the control |
 | `ALICE_TAMPERED_TOKEN`, `ALICE_ALG_NONE_TOKEN` | P05 | minted by the test IdP, then mutated |
