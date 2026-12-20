@@ -31,6 +31,20 @@ Rebuild the page from existing results without touching Docker:
 python3 -m runner scorecard     # dist/index.html, data inlined, opens from file://
 ```
 
+On a cloud VM instead of a laptop, `infra/terraform/` stands up one throwaway
+instance that does the same thing and then deletes itself:
+
+```bash
+cd infra/terraform && cp terraform.tfvars.example terraform.tfvars
+# set repo_url, then:
+terraform init && terraform apply
+```
+
+Cost, the exact commands, the scp fallback and what can still bill are in
+[`docs/AWS-RUNNER.md`](docs/AWS-RUNNER.md). The Microsoft gateway's Kubernetes
+problem, including what a k3s detour would and would not buy, is in
+[`docs/MICROSOFT-K3S.md`](docs/MICROSOFT-K3S.md).
+
 ## What is not verified
 
 This repository was assembled on a machine with no Docker daemon. **No gateway
@@ -53,6 +67,7 @@ Specifically:
 | P11 encoded bypass | Script written and exercised against stub gateways; never against a real gateway | A gateway whose policy denies a tool and an object |
 | P12 delegation monotonicity | Script exercised; N/A for three of four gateways by design | A gateway with a token-chain story |
 | GitHub Actions workflow | YAML validates; never executed on GitHub | A push to a repo with Pages enabled |
+| AWS runner (`infra/terraform`) | `terraform validate` only; no `apply`, no instance has booted | An AWS account and one deliberate `terraform apply` |
 | Action pins | Major tags (`@v4`, `@v5`), not commit SHAs | Pin by SHA if you need supply-chain guarantees |
 
 Nothing in this repo reports a pass it did not observe. A harness that is not
@@ -91,6 +106,9 @@ results/                         empty except one not-run example row
 scorecard/index.html             standalone page (fetches results/index.json)
 scorecard/ScorecardMatrix.tsx    drop-in component for Next.js
 gateways/                        per-gateway notes, configs, version pins
+infra/terraform/                 throwaway AWS runner: instance, bucket, cloud-init, destroy
+docs/AWS-RUNNER.md               cost table, commands, idle-billing risks
+docs/MICROSOFT-K3S.md            why the Kubernetes-native gateway records not-run
 harnesses/mcp-attest/            policy template (the policy is yours to write)
 fixtures/mock-mcp/               backend MCP server so gateways have something to front
 .github/workflows/scorecard.yml  release watcher, weekly run, Pages publish

@@ -1,0 +1,253 @@
+#!/bin/bash
+# MCP Gateway Scorecard - throwaway runner bootstrap.
+#
+# Rendered by Terraform into EC2 user_data and executed once, as root, by
+# cloud-init on first boot. Everything is teed to /var/log/scorecard-run.log and
+# to the instance console output, so a run can be watched and post-mortemed
+# without opening a single inbound port.
+#
+# Design notes:
+#   * No `set -e`. A failed step must still reach finish(), because finish() is
+#     what uploads whatever exists and then terminates the instance.
+#   * Three independent ways to stop billing: the run ending, the TTL watchdog
+#     scheduled at the top, and `terraform destroy`. Any one of them is enough.
+#   * Nothing secret is in this script. Pilot identity tokens come from an SSM
+#     parameter if one was named.
+
+# cloud-init executes user_data scripts directly, so the shebang is normally
+# enough. This guard costs nothing and removes the doubt: process substitution
+# and `local` below are bash, not POSIX sh.
+if [ -z "$BASH_VERSION" ]; then exec /bin/bash "$0" "$@"; fi
+
+set -uo pipefail
+exec > >(tee -a /var/log/scorecard-run.log) 2>&1
+
+BUCKET="${bucket}"
+PREFIX="${prefix}"
+REGION="${aws_region}"
+REPO_URL="${repo_url}"
+REPO_REF="${repo_ref}"
+RUN_MODE="${run_mode}"
+PHASE_TIMEOUT_MIN="${run_timeout_minutes}"
+TTL_MIN="${ttl_minutes}"
+ALLOW_UNVERIFIED="${allow_unverified}"
+MOCK_DRIFT="${mock_drift_after}"
+PILOT_ENV_PARAM="${pilot_env_ssm_parameter}"
+
+WORKDIR="/opt/mcp-gateway-scorecard"
+META_DIR="/opt/scorecard-run-meta"
+LOG="/var/log/scorecard-run.log"
+
+export AWS_DEFAULT_REGION="$REGION"
+export DEBIAN_FRONTEND=noninteractive
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+STARTED_AT="$(date -u +%FT%TZ)"
+HARNESS_RC=99
+PILOT_RC=99
+VALIDATE_RC=99
+SCORECARD_RC=99
+OVERALL_RC=0
+
+echo "=== scorecard runner: start $STARTED_AT  mode=$RUN_MODE  ref=$REPO_REF"
+
+# --------------------------------------------------------------- watchdog ----
+# instance_initiated_shutdown_behavior=terminate turns this into a permanent,
+# volume-deleting termination. The braces are the poweroff inside finish().
+shutdown -h +"$TTL_MIN" || echo "warn: could not schedule the TTL shutdown"
+
+imds() {
+  curl -fsS --max-time 2 -H "X-aws-ec2-metadata-token: $IMDS_TOKEN" \
+    "http://169.254.169.254/latest/meta-data/$1" 2>/dev/null || echo unknown
+}
+IMDS_TOKEN="$(curl -fsS -X PUT --max-time 2 -H 'X-aws-ec2-metadata-token-ttl-seconds: 120' \
+  http://169.254.169.254/latest/api/token 2>/dev/null || true)"
+INSTANCE_ID="$(imds instance-id)"
+INSTANCE_TYPE="$(imds instance-type)"
+AZ="$(imds placement/availability-zone)"
+
+write_manifest() {
+  mkdir -p "$META_DIR"
+  local images='[]'
+  if command -v docker >/dev/null 2>&1; then
+    images="$(docker images --digests --format '{{json .}}' 2>/dev/null | jq -s 'map({repo: .Repository, tag: .Tag, digest: .Digest})' 2>/dev/null || echo '[]')"
+  fi
+  jq -n \
+    --arg instance_id "$INSTANCE_ID" \
+    --arg instance_type "$INSTANCE_TYPE" \
+    --arg az "$AZ" \
+    --arg region "$REGION" \
+    --arg started "$STARTED_AT" \
+    --arg finished "$(date -u +%FT%TZ)" \
+    --arg repo_url "$REPO_URL" \
+    --arg repo_ref "$REPO_REF" \
+    --arg git_sha "$(git -C "$WORKDIR" rev-parse HEAD 2>/dev/null || echo unknown)" \
+    --arg run_mode "$RUN_MODE" \
+    --arg python "$(command -v python3 >/dev/null 2>&1 && python3 --version || echo missing)" \
+    --arg docker "$(command -v docker >/dev/null 2>&1 && docker --version || echo missing)" \
+    --arg compose "$(command -v docker >/dev/null 2>&1 && docker compose version || echo missing)" \
+    --arg kernel "$(uname -r)" \
+    --arg cpu "$(nproc 2>/dev/null || echo unknown)" \
+    --arg memory_mb "$(awk '/MemTotal/ {printf "%d", $2/1024}' /proc/meminfo 2>/dev/null || echo unknown)" \
+    --arg harness_rc "$HARNESS_RC" \
+    --arg pilot_rc "$PILOT_RC" \
+    --arg validate_rc "$VALIDATE_RC" \
+    --arg scorecard_rc "$SCORECARD_RC" \
+    --argjson images "$images" \
+    '{
+      schema_version: "aws-run-manifest/1",
+      note: "Host facts for one throwaway AWS run. Not a result record: result records live in results/ and are validated against schema/results.schema.json.",
+      instance: {id: $instance_id, type: $instance_type, az: $az, region: $region},
+      run: {mode: $run_mode, started_at: $started, finished_at: $finished, repo_url: $repo_url, repo_ref: $repo_ref, git_sha: $git_sha},
+      host: {python: $python, docker: $docker, compose: $compose, kernel: $kernel, cpu_count: $cpu, memory_mb: $memory_mb},
+      exit_codes: {harnesses: ($harness_rc | tonumber), pilot: ($pilot_rc | tonumber), validate: ($validate_rc | tonumber), scorecard: ($scorecard_rc | tonumber)},
+      images: $images
+    }' > "$META_DIR/manifest.json" 2>/dev/null || echo "warn: manifest generation failed"
+
+  jq -n \
+    --arg instance_id "$INSTANCE_ID" \
+    --arg finished "$(date -u +%FT%TZ)" \
+    --argjson ok "$OVERALL_RC" \
+    --argjson harness_rc "$HARNESS_RC" \
+    --argjson pilot_rc "$PILOT_RC" \
+    '{schema_version: "aws-run-status/1", instance_id: $instance_id, finished_at: $finished, ok: ($ok == 0), exit_codes: {harnesses: $harness_rc, pilot: $pilot_rc}}' \
+    > "$META_DIR/status.json" 2>/dev/null || echo "warn: status generation failed"
+}
+
+upload() {
+  if ! command -v aws >/dev/null 2>&1; then
+    echo "warn: aws cli missing, nothing uploaded"
+    return 1
+  fi
+  aws s3 cp "$LOG" "s3://$BUCKET/$PREFIX/logs/scorecard-run.log" --no-progress \
+    || echo "warn: log upload failed"
+  [ -f "$META_DIR/manifest.json" ] && aws s3 cp "$META_DIR/manifest.json" \
+    "s3://$BUCKET/$PREFIX/run-meta/manifest.json" --no-progress || true
+  if [ -d "$WORKDIR/results" ]; then
+    aws s3 sync "$WORKDIR/results" "s3://$BUCKET/$PREFIX/results" --no-progress \
+      || echo "warn: results upload failed"
+  fi
+  if [ -d "$WORKDIR/dist" ]; then
+    aws s3 sync "$WORKDIR/dist" "s3://$BUCKET/$PREFIX/dist" --no-progress \
+      || echo "warn: dist upload failed"
+  fi
+  if [ -d "$WORKDIR" ]; then
+    tar -czf "$META_DIR/artifacts.tar.gz" -C "$WORKDIR" results dist 2>/dev/null \
+      && aws s3 cp "$META_DIR/artifacts.tar.gz" "s3://$BUCKET/$PREFIX/artifacts.tar.gz" --no-progress \
+      || echo "warn: artifact tarball skipped"
+  fi
+  # Written last: a poller that sees this knows the upload is complete.
+  aws s3 cp "$META_DIR/status.json" "s3://$BUCKET/$PREFIX/run-meta/status.json" --no-progress \
+    || echo "warn: status upload failed"
+}
+
+finish() {
+  local rc=$1
+  echo "=== scorecard runner: finishing (exit $rc) at $(date -u +%FT%TZ)"
+  write_manifest
+  upload
+  echo "=== scorecard runner: powering off at $(date -u +%FT%TZ)"
+  sync
+  sleep 2
+  poweroff
+}
+trap 'finish $?' EXIT
+
+# ------------------------------------------------------------------ install --
+echo "=== apt: base packages"
+apt-get update -y
+apt-get install -y --no-install-recommends \
+  ca-certificates curl gnupg git jq unzip tar gzip python3 awscli \
+  || echo "warn: base package install had errors"
+
+echo "=== apt: docker from Docker's own repository"
+install -m 0755 -d /etc/apt/keyrings
+curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc \
+  || echo "warn: docker gpg key download failed"
+chmod a+r /etc/apt/keyrings/docker.asc 2>/dev/null || true
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") stable" \
+  > /etc/apt/sources.list.d/docker.list
+apt-get update -y
+apt-get install -y --no-install-recommends \
+  docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin \
+  || echo "warn: docker install had errors"
+systemctl enable --now docker || true
+
+echo "=== versions"
+python3 --version || true
+docker --version || true
+docker compose version || true
+docker info --format '{{.ServerVersion}}' 2>/dev/null || echo "warn: docker daemon not answering yet"
+
+# Best effort: lets you open a shell with SSM instead of an inbound SSH rule.
+if ! snap list amazon-ssm-agent >/dev/null 2>&1; then
+  snap install amazon-ssm-agent --classic >/dev/null 2>&1 || echo "note: ssm agent not installed (console log and S3 still work)"
+fi
+
+# --------------------------------------------------------------------- run ---
+echo "=== clone $REPO_URL ($REPO_REF)"
+rm -rf "$WORKDIR"
+if ! git clone --depth 1 --branch "$REPO_REF" "$REPO_URL" "$WORKDIR"; then
+  echo "error: clone failed; nothing to run"
+  OVERALL_RC=3
+  exit "$OVERALL_RC"
+fi
+
+if [ -n "$PILOT_ENV_PARAM" ]; then
+  echo "=== pilot env from SSM parameter"
+  if aws ssm get-parameter --name "$PILOT_ENV_PARAM" --with-decryption \
+       --query Parameter.Value --output text > /opt/pilot.env 2>/dev/null; then
+    set -a
+    . /opt/pilot.env
+    set +a
+    echo "pilot env loaded ($(wc -l < /opt/pilot.env) lines)"
+  else
+    echo "warn: could not read $PILOT_ENV_PARAM; pilot tests that need tokens will record not-run"
+  fi
+fi
+
+export SCORECARD_ALLOW_UNVERIFIED_ADAPTERS="$ALLOW_UNVERIFIED"
+export MOCK_MCP_DRIFT_AFTER="$MOCK_DRIFT"
+
+cd "$WORKDIR" || exit 4
+
+if [ "$RUN_MODE" = "pilot" ] || [ "$RUN_MODE" = "both" ]; then
+  if [ "$RUN_MODE" = "both" ]; then
+    echo "=== phase 1/2: harnesses"
+    timeout "$PHASE_TIMEOUT_MIN"m ./reproduce.sh
+    HARNESS_RC=$?
+    echo "=== phase 1/2 exit: $HARNESS_RC"
+  fi
+  echo "=== phase: pilot tests"
+  timeout "$PHASE_TIMEOUT_MIN"m ./reproduce.sh --pilot
+  PILOT_RC=$?
+  echo "=== pilot exit: $PILOT_RC"
+fi
+
+if [ "$RUN_MODE" = "harnesses" ]; then
+  echo "=== phase: harnesses"
+  timeout "$PHASE_TIMEOUT_MIN"m ./reproduce.sh
+  HARNESS_RC=$?
+  echo "=== harness exit: $HARNESS_RC"
+fi
+
+echo "=== validate records"
+python3 -m runner validate
+VALIDATE_RC=$?
+
+echo "=== rebuild the page"
+python3 -m runner scorecard
+SCORECARD_RC=$?
+
+# Exit code 0 means results were written, not that a gateway scored well. That
+# distinction is the repo's, and it is kept here: a run where every gateway came
+# up and every harness errored is still a finished run with results to read.
+if [ "$HARNESS_RC" -ne 0 ] && [ "$HARNESS_RC" -ne 99 ]; then
+  OVERALL_RC=1
+fi
+if [ "$PILOT_RC" -ne 0 ] && [ "$PILOT_RC" -ne 99 ]; then
+  OVERALL_RC=1
+fi
+
+echo "=== scorecard runner: done (overall $OVERALL_RC)"
+exit "$OVERALL_RC"

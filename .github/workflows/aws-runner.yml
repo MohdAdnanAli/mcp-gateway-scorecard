@@ -1,0 +1,119 @@
+# Optional: run the scorecard on a throwaway AWS instance from GitHub Actions.
+#
+# This is a manual dispatch, not a schedule. It applies infra/terraform, waits
+# for the instance to upload run-meta/status.json, downloads the artifacts, and
+# destroys the infrastructure in a step guarded by `if: always()`.
+#
+# Off until you create the IAM role and set the repository variable
+# AWS_RUNNER_ROLE_ARN. See docs/AWS-RUNNER.md for the trust policy: it must pin
+# this repository and branch, or any fork can assume the role.
+#
+# If this job is cancelled, the instance still terminates itself on its TTL
+# (ttl_minutes, default 180). Only the S3 bucket and its pennies outlive that,
+# and the next run's destroy step does not know about them.
+name: aws-runner
+
+on:
+  workflow_dispatch:
+    inputs:
+      instance_type:
+        description: EC2 instance type
+        type: string
+        default: m7i.large
+      run_mode:
+        description: What to run on the instance
+        type: choice
+        default: both
+        options: [both, harnesses, pilot]
+      ttl_minutes:
+        description: Hard watchdog before the instance terminates itself
+        type: number
+        default: 180
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: aws-runner
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        working-directory: infra/terraform
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the role is configured
+        run: |
+          if [ -z "${{ vars.AWS_RUNNER_ROLE_ARN }}" ]; then
+            echo "Set the repository variable AWS_RUNNER_ROLE_ARN first. See docs/AWS-RUNNER.md." >&2
+            exit 1
+          fi
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_RUNNER_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_RUNNER_REGION || 'us-east-1' }}
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.17.3"
+
+      - name: Terraform init
+        run: terraform init -input=false
+
+      - name: Apply
+        run: |
+          terraform apply -auto-approve -input=false \
+            -var "repo_url=${{ github.server_url }}/${{ github.repository }}.git" \
+            -var "repo_ref=${{ github.ref_name }}" \
+            -var "instance_type=${{ inputs.instance_type }}" \
+            -var "run_mode=${{ inputs.run_mode }}" \
+            -var "ttl_minutes=${{ inputs.ttl_minutes }}"
+          echo "BUCKET=$(terraform output -raw s3_bucket)" >> "$GITHUB_ENV"
+          echo "PREFIX=$(terraform output -raw s3_prefix)" >> "$GITHUB_ENV"
+
+      - name: Wait for the run to finish
+        run: |
+          if [ -z "$BUCKET" ]; then
+            echo "apply did not produce a bucket; nothing to wait for" >&2
+            exit 1
+          fi
+          for attempt in $(seq 1 220); do
+            if aws s3api head-object --bucket "$BUCKET" --key "$PREFIX/run-meta/status.json" >/dev/null 2>&1; then
+              echo "run finished"
+              exit 0
+            fi
+            echo "waiting ($attempt/220)"
+            sleep 30
+          done
+          echo "timed out waiting for run-meta/status.json; the instance TTL will clean up" >&2
+          exit 1
+
+      - name: Download artifacts
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/aws-run"
+          if [ -n "$BUCKET" ]; then
+            aws s3 sync "s3://$BUCKET/$PREFIX" "$RUNNER_TEMP/aws-run" --no-progress || true
+            cat "$RUNNER_TEMP/aws-run/run-meta/status.json" 2>/dev/null || echo "no status.json downloaded"
+          fi
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: aws-run-results
+          path: ${{ runner.temp }}/aws-run
+          if-no-files-found: warn
+          retention-days: 90
+
+      - name: Destroy
+        if: always()
+        run: terraform destroy -auto-approve -input=false

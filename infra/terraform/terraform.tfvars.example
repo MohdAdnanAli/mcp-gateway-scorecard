@@ -1,0 +1,26 @@
+# Copy to terraform.tfvars and fill in the clone URL.
+# terraform.tfvars is gitignored; nothing here is secret.
+
+aws_region    = "us-east-1"
+project       = "mcp-gateway-scorecard"
+instance_type = "m7i.large"
+
+# The one value with no sensible default. Use the real clone URL once the repo
+# exists; a local path will not work because the clone happens on the instance.
+repo_url = "https://github.com/<owner>/mcp-gateway-scorecard.git"
+repo_ref = "main"
+
+# harnesses | pilot | both
+run_mode             = "both"
+run_timeout_minutes  = 60
+ttl_minutes          = 180
+
+# Off: the MCPSEC and mcp-attest adapters have never been executed end to end.
+allow_unverified_adapters = false
+
+# Optional pilot identity tokens, kept in SSM rather than in user_data.
+# pilot_env_ssm_parameter = "/mcp-gateway-scorecard/pilot-env"
+
+# Optional scp fallback. Leave both empty to keep every inbound port closed.
+# key_name = "my-keypair"
+# ssh_cidr = "203.0.113.10/32"

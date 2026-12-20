@@ -44,3 +44,7 @@ Do not add a Compose shim. The honest options are a kind-based profile
 (`kind create cluster`, apply the upstream manifests, port-forward the service)
 and `--endpoint` pointed at the forwarded port, or leaving the row as `not-run`
 with the exception attached. The k3s route was considered and dropped.
+
+The analysis behind the dropped k3s route - what it would take, what it would add
+to a run, and what the harness still could not measure - is in
+[`docs/MICROSOFT-K3S.md`](../../docs/MICROSOFT-K3S.md).

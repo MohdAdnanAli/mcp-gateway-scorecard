@@ -10,3 +10,12 @@ results/**/raw/
 node_modules/
 .next/
 gateways/agentgateway/config.generated.yaml
+
+# Terraform (infra/terraform)
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+terraform.tfvars
+aws-run-artifacts/
+crash.log
