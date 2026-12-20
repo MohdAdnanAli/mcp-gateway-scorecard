@@ -47,7 +47,7 @@ Specifically:
 | MCPSEC adapter | Flags from the upstream README; never executed. Gated off. | See `runner/adapters/mcpsec.py` TODO |
 | mcp-attest adapter | Flags from the upstream README; never executed. Gated off. | See `runner/adapters/mcp_attest.py` TODO |
 | Per-gateway MCP paths | `/mcp` and `/sse` taken from docs; marked TODO in `runner/gateways.py` | Confirm against each pinned version |
-| Microsoft MCP Gateway | Kubernetes-native; the Compose profile is expected to fail readiness | A kind cluster, or accept the row as `not-run` |
+| Microsoft MCP Gateway | Port corrected to 8000 (the port `Program.cs` binds). Kubernetes-native, so the Compose profile still cannot serve; the row now records the cluster exception instead of a port timeout | A kind cluster, or accept the row as `not-run` with that exception attached |
 | Pilot tests (12) | Written and wired; **never executed**. `tests list` prints what each needs. | A Docker host, mcp-attest, per-gateway identity tokens, a test IdP |
 | P08 fail-closed script | Exercised against stub gateways for every verdict path; never against a real gateway | A gateway plus a breakable dependency |
 | P11 encoded bypass | Script written and exercised against stub gateways; never against a real gateway | A gateway whose policy denies a tool and an object |

@@ -78,13 +78,18 @@ services:
   # Kubernetes-native: it registers tools by creating pods through the Kubernetes
   # API. This profile is expected to come up and fail readiness outside a cluster.
   # Kept in the matrix so the gap is visible rather than assumed away.
+  #
+  # Port 8000, not 8080: the service calls options.ListenAnyIP(8000) in Program.cs,
+  # so ASPNETCORE_URLS does not decide the port. The upstream Kubernetes manifest
+  # uses containerPort 8000 too. The mapping follows the app, not the other way
+  # round; a wrong mapping here is what turned a real cluster exception into a
+  # bare "port never opened". See gateways/microsoft/README.md.
   microsoft-mcp-gateway:
     <<: *gateway-common
     profiles: ["microsoft"]
     image: ${MICROSOFT_MCP_GATEWAY_IMAGE:-ghcr.io/microsoft/mcp-gateway:1.0.1}
-    ports: ["8080:8080"]
+    ports: ["8000:8000"]
     environment:
-      ASPNETCORE_URLS: "http://0.0.0.0:8080"
       Kubernetes__Namespace: ${MICROSOFT_MCP_GATEWAY_NAMESPACE:-adapter}
 
   # ------------------------------------------------------------- agentgateway --

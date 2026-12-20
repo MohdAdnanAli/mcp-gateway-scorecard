@@ -45,13 +45,27 @@ GATEWAYS: dict[str, dict] = {
         "service": "microsoft-mcp-gateway",
         "image": "ghcr.io/microsoft/mcp-gateway:1.0.1",
         "image_env": "MICROSOFT_MCP_GATEWAY_IMAGE",
-        "port": 8080,
-        "endpoint": "http://127.0.0.1:8080",
+        # The service calls options.ListenAnyIP(8000) in Program.cs, so 8000 is the
+        # port it binds regardless of ASPNETCORE_URLS. The upstream Kubernetes
+        # manifest uses containerPort 8000 and service port 8000 as well:
+        #   https://github.com/microsoft/mcp-gateway/blob/main/dotnet/Microsoft.McpGateway.Service/src/Program.cs
+        #   https://github.com/microsoft/mcp-gateway/blob/main/deployment/k8s/local-deployment.yml
+        "port": 8000,
+        "endpoint": "http://127.0.0.1:8000",
         "mcp_path": "/mcp",
         "mcp_path_status": "TODO verify",
         "probe": "tcp",
+        # An open socket is not a working gateway here: the management API reads
+        # adapters from the Kubernetes API, which is where the missing-cluster
+        # failure shows up. One request to it turns a bare timeout into the real
+        # reason.
+        "dependency_check": {
+            "path": "/adapters",
+            "why": "the adapter API is served from Kubernetes resources; outside a cluster this is where the failure surfaces",
+        },
+        "failure_evidence": "kubernetes",
         "docs": "https://github.com/microsoft/mcp-gateway",
-        "notes": "Kubernetes-native: it registers tools by creating pods through the Kubernetes API. Outside a cluster expect readiness to fail.",
+        "notes": "Kubernetes-native: it registers tools by creating pods through the Kubernetes API. Outside a cluster expect readiness to fail, and the row to carry the cluster exception rather than a port timeout.",
     },
     "agentgateway": {
         "name": "agentgateway",

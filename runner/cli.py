@@ -29,9 +29,23 @@ def _bring_up(gateway_id: str, timeout: float, log) -> tuple[bool, str]:
     if code != 0:
         return False, f"docker compose up failed (exit {code}): {(err or out)[-800:]}"
     ok, detail = probe.wait_for(gw, timeout=timeout)
+    if ok:
+        dep_ok, dep_detail = probe.dependency_check(gw)
+        if not dep_ok:
+            ok, detail = False, f"{detail}, but {dep_detail}"
+        elif dep_detail:
+            detail = f"{detail}; {dep_detail}"
     if not ok:
-        logs = _compose(gateway_id, "logs", ["--tail=120", gw["service"]])[1]
-        return False, f"gateway never became ready ({detail}). Last logs:\n{logs[-1500:]}"
+        # 200 lines only where the failure has to be dug out of the logs; every other
+        # gateway keeps the 120-line tail it had before.
+        tail = 200 if gw.get("failure_evidence") else 120
+        logs = _compose(gateway_id, "logs", [f"--tail={tail}", gw["service"]])[1]
+        hint = probe.extract_failure_hint(logs, gw.get("failure_evidence"))
+        # A gateway that declares what its failure looks like gets that line first,
+        # because it is the reason the row exists. Gateways that do not declare one
+        # produce exactly the message they produced before.
+        prefix = f"{hint}. " if hint else ""
+        return False, f"gateway never became ready ({detail}). {prefix}Last logs:\n{logs[-1500:]}"
     return True, detail
 
 
