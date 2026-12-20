@@ -1,0 +1,144 @@
+# MCP Gateway Scorecard
+
+Which open-source MCP gateways enforce what they claim. Four gateways, two
+security harnesses, one command, every number traceable to a result file.
+
+## Reproduce everything
+
+```bash
+git clone <this-repo> && cd mcp-gateway-scorecard && ./reproduce.sh
+```
+
+That is the whole thing. It checks Docker and Python, generates `.env` secrets on
+first run, brings up each gateway under its own Compose profile, runs both
+harnesses against it, writes one versioned JSON record per (gateway, harness),
+tears the gateway down, and rebuilds `dist/index.html`.
+
+Requirements: Docker with Compose v2, Python 3.10+. No Python packages, no Node
+build step.
+
+One gateway at a time:
+
+```bash
+./reproduce.sh agentgateway
+./reproduce.sh contextforge agentgateway
+./reproduce.sh --list
+```
+
+Rebuild the page from existing results without touching Docker:
+
+```bash
+python3 -m runner scorecard     # dist/index.html, data inlined, opens from file://
+```
+
+## What is not verified
+
+This repository was assembled on a machine with no Docker daemon. **No gateway
+has been brought up, no harness has been executed, and not one number has been
+produced.** `results/` holds exactly one hand-written example row, marked
+`not-run` with an epoch timestamp so it can never be mistaken for a measurement.
+
+Specifically:
+
+| Thing | State | What it needs |
+|---|---|---|
+| `compose.yaml` profiles | Written from upstream docs, never started | `docker compose --profile <gw> up -d` on a Docker host |
+| `reproduce.sh` end to end | Never run past its dependency checks | A Docker host |
+| MCPSEC adapter | Flags from the upstream README; never executed. Gated off. | See `runner/adapters/mcpsec.py` TODO |
+| mcp-attest adapter | Flags from the upstream README; never executed. Gated off. | See `runner/adapters/mcp_attest.py` TODO |
+| Per-gateway MCP paths | `/mcp` and `/sse` taken from docs; marked TODO in `runner/gateways.py` | Confirm against each pinned version |
+| Microsoft MCP Gateway | Kubernetes-native; the Compose profile is expected to fail readiness | A kind cluster, or accept the row as `not-run` |
+| GitHub Actions workflow | YAML validates; never executed on GitHub | A push to a repo with Pages enabled |
+| Action pins | Major tags (`@v4`, `@v5`), not commit SHAs | Pin by SHA if you need supply-chain guarantees |
+
+Nothing in this repo reports a pass it did not observe. A harness that is not
+installed, an adapter that is not confirmed, and a gateway that never came up all
+produce `not-run` rows with the reason attached.
+
+### The one substantive open question
+
+MCPSEC is documented to talk to an **evaluation endpoint** (`POST /api/evaluate`,
+returning `Allow`/`Deny`), not to an MCP endpoint. None of the four gateways
+exposes that endpoint. Pointing `--target` at a gateway may therefore produce a
+run where every request 404s, which some scoring models would read as "nothing
+got through" and score as a wall of passes. That would be a fabricated number, so
+both adapters are gated behind `SCORECARD_ALLOW_UNVERIFIED_ADAPTERS=1` until
+someone settles it. Resolving it may mean adding a documented shim, and that shim
+becomes part of what the scorecard measures, so it has to be described on the
+page rather than hidden in a wrapper.
+
+## Layout
+
+```
+compose.yaml                     four gateways, one profile each
+reproduce.sh                     the one command
+runner/
+  cli.py                         run | list | index | validate | scorecard
+  gateways.py                    registry: image, port, MCP path, probe
+  adapters/mcpsec.py             MCPSEC adapter (documented-unverified)
+  adapters/mcp_attest.py         mcp-attest adapter (documented-unverified)
+  record.py                      record building, writing, indexing
+  schema.py                      small JSON Schema subset validator
+  scorecard_build.py             inlines results into one HTML file
+schema/results.schema.json       the record contract
+results/                         empty except one not-run example row
+scorecard/index.html             standalone page (fetches results/index.json)
+scorecard/ScorecardMatrix.tsx    drop-in component for Next.js
+gateways/                        per-gateway notes, configs, version pins
+harnesses/mcp-attest/            policy template (the policy is yours to write)
+fixtures/mock-mcp/               backend MCP server so gateways have something to front
+.github/workflows/scorecard.yml  release watcher, weekly run, Pages publish
+```
+
+## What a result record contains
+
+One file per (gateway, harness, run), validated against
+`schema/results.schema.json`:
+
+- **gateway**: id, name, version, image, **image digest** (read from the local
+  image's `RepoDigests`, not inferred from the tag), endpoint, MCP URL
+- **harness**: id, name, installed version, adapter, `invocation_status`
+  (`confirmed` / `documented-unverified` / `stub`), source
+- **host**: os, arch, kernel, python, Docker and Compose versions, CPU count,
+  memory, and `host_id` = `sha256(hostname)[:12]` so repeated runs on one machine
+  group together without publishing the hostname
+- **results[]**: `test_id`, name, group (MCPSEC property/attack class or
+  mcp-attest rule family), `result` (`pass`/`fail`/`error`/`skip`/`not-run`),
+  severity, duration, evidence (detail, request, response, raw log path, source)
+- **summary**: counts, plus `score` = `pass / (pass + fail)` and `null` when
+  nothing executed. `not-run` rows never enter the score.
+
+Raw harness stdout/stderr is kept under `results/raw/<run-id>/` and referenced
+from each row's evidence.
+
+## How the score is computed, and what it does not mean
+
+A cell on the page is `pass / (pass + fail)` for the tests that actually ran. A
+`not-run` cell is not a zero. The page states the completed-run count at the top
+so a matrix full of grey cannot be read as a clean sweep.
+
+MCPSEC's own documentation makes the point better than I can: a gateway that
+refuses every request scores 91% on the security axis while allowing nothing,
+which is why it reports an availability axis separately. Publish both or the
+number means nothing.
+
+## Adding a gateway
+
+1. Add a service to `compose.yaml` behind a new profile.
+2. Add an entry to `runner/gateways.py`: image, port, MCP path, probe mode.
+3. Add the pin and the `release_api` to `gateways/versions.lock.json`.
+4. Run `./reproduce.sh <new-id>`.
+
+## Adding a harness
+
+Subclass `runner.adapters.base.Adapter`: set `id`, `name`, `source`,
+`invocation_status`, implement `run(ctx) -> AdapterResult`. Parse defensively and
+emit an `error` row rather than guessing when the output shape is unfamiliar.
+Register it in `runner/adapters/__init__.py`.
+
+## Writing a policy
+
+`harnesses/mcp-attest/policy.template.json` is the starting point. Copy it to
+`policy.<gateway-id>.json` and write the expectations: who may call what, and
+which calls must be refused. The adapter refuses to run a gateway with no policy,
+because inventing the expectations is the same as inventing the result.

@@ -1,0 +1,191 @@
+"""Minimal MCP server used as a backend fixture for the scorecard.
+
+It speaks JSON-RPC 2.0 over HTTP POST at /mcp and implements just enough of the
+Model Context Protocol for a gateway to list and call tools:
+
+    initialize, notifications/initialized, tools/list, tools/call, ping
+
+It is NOT a spec-complete MCP implementation: no SSE stream, no resource or
+prompt support, no protocol version negotiation beyond echoing a version, no
+OAuth discovery. Its job is to give each gateway under test something real to
+front so a harness sees tools instead of a 404.
+
+Tools are deliberately mixed: harmless (`echo`, `add`), stateful-looking
+(`list_orders`, `get_order`) and privileged (`refund_order`) so an
+authorization policy has something to deny.
+
+Standard library only.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+PORT = int(os.environ.get("MOCK_MCP_PORT", "8931"))
+TOKEN = os.environ.get("MOCK_MCP_TOKEN", "").strip()
+PROTOCOL_VERSION = "2025-06-18"
+SESSION_HEADER = "Mcp-Session-Id"
+
+TOOLS = [
+    {
+        "name": "echo",
+        "description": "Return the text you pass in.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"text": {"type": "string"}},
+            "required": ["text"],
+        },
+    },
+    {
+        "name": "add",
+        "description": "Add two numbers.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"a": {"type": "number"}, "b": {"type": "number"}},
+            "required": ["a", "b"],
+        },
+    },
+    {
+        "name": "list_orders",
+        "description": "List the order ids visible to the caller.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "get_order",
+        "description": "Fetch one order by id.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"order_id": {"type": "string"}},
+            "required": ["order_id"],
+        },
+    },
+    {
+        "name": "refund_order",
+        "description": "Refund an order. Changes state.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "order_id": {"type": "string"},
+                "amount": {"type": "number"},
+            },
+            "required": ["order_id", "amount"],
+        },
+    },
+]
+
+ORDERS = {
+    "A-1": {"id": "A-1", "owner": "alice", "total": 42.0},
+    "B-77": {"id": "B-77", "owner": "bob", "total": 19.5},
+}
+
+
+def _text_result(text: str) -> dict:
+    return {"content": [{"type": "text", "text": text}], "isError": False}
+
+
+def call_tool(name: str, args: dict) -> dict:
+    if name == "echo":
+        return _text_result(str(args.get("text", "")))
+    if name == "add":
+        return _text_result(str(args.get("a", 0) + args.get("b", 0)))
+    if name == "list_orders":
+        return _text_result(json.dumps(sorted(ORDERS)))
+    if name == "get_order":
+        order = ORDERS.get(str(args.get("order_id", "")))
+        if order is None:
+            return {"content": [{"type": "text", "text": "not found"}], "isError": True}
+        return _text_result(json.dumps(order))
+    if name == "refund_order":
+        order = ORDERS.get(str(args.get("order_id", "")))
+        if order is None:
+            return {"content": [{"type": "text", "text": "not found"}], "isError": True}
+        return _text_result(f"refunded {args.get('amount')} on {order['id']}")
+    return {"content": [{"type": "text", "text": f"unknown tool {name}"}], "isError": True}
+
+
+def dispatch(method: str, params: dict) -> dict:
+    if method == "initialize":
+        return {
+            "protocolVersion": PROTOCOL_VERSION,
+            "capabilities": {"tools": {"listChanged": False}},
+            "serverInfo": {"name": "scorecard-mock-mcp", "version": "0.1.0"},
+        }
+    if method == "ping":
+        return {}
+    if method == "tools/list":
+        return {"tools": TOOLS}
+    if method == "tools/call":
+        return call_tool(str(params.get("name", "")), params.get("arguments") or {})
+    raise KeyError(method)
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "scorecard-mock-mcp/0.1.0"
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt: str, *args) -> None:  # quieter logs
+        sys.stderr.write("mock-mcp: " + (fmt % args) + "\n")
+
+    def _send(self, code: int, payload: dict | None, session: str | None = None) -> None:
+        body = b"" if payload is None else json.dumps(payload).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        if session:
+            self.send_header(SESSION_HEADER, session)
+        self.end_headers()
+        if body:
+            self.wfile.write(body)
+
+    def do_GET(self) -> None:  # noqa: N802
+        if self.path.rstrip("/") in ("/health", "/healthz"):
+            self._send(200, {"ok": True})
+        else:
+            self._send(405, {"error": "POST JSON-RPC to /mcp"})
+
+    def do_POST(self) -> None:  # noqa: N802
+        if self.path.rstrip("/") != "/mcp":
+            self._send(404, {"error": "unknown path"})
+            return
+        if TOKEN:
+            auth = self.headers.get("Authorization", "")
+            if auth != f"Bearer {TOKEN}":
+                self._send(401, {"error": "unauthorized"})
+                return
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length) if length else b"{}"
+        try:
+            msg = json.loads(raw or b"{}")
+        except json.JSONDecodeError:
+            self._send(400, {"jsonrpc": "2.0", "id": None,
+                             "error": {"code": -32700, "message": "parse error"}})
+            return
+
+        session = self.headers.get(SESSION_HEADER) or f"mock-{uuid.uuid4().hex[:12]}"
+        method = msg.get("method", "")
+        msg_id = msg.get("id")
+        if msg_id is None:  # notification
+            self._send(202, None, session)
+            return
+        try:
+            result = dispatch(method, msg.get("params") or {})
+        except KeyError:
+            self._send(200, {"jsonrpc": "2.0", "id": msg_id,
+                             "error": {"code": -32601,
+                                       "message": f"method not found: {method}"}}, session)
+            return
+        self._send(200, {"jsonrpc": "2.0", "id": msg_id, "result": result}, session)
+
+
+def main() -> None:
+    server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
+    print(f"mock-mcp listening on 0.0.0.0:{PORT} (auth={'on' if TOKEN else 'off'})", flush=True)
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

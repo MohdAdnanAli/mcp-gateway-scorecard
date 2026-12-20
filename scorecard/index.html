@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MCP Gateway Scorecard</title>
+<style>
+  :root {
+    --bg: #0f1115; --panel: #171a21; --panel-2: #1d2129; --line: #2a2f3a;
+    --ink: #e7eaf0; --ink-dim: #9aa3b2; --ink-faint: #6b7383;
+    --pass: #3fb950; --fail: #f85149; --error: #d29922; --skip: #8b949e; --notrun: #4a5160;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --bg: #f6f7f9; --panel: #ffffff; --panel-2: #f0f2f5; --line: #dfe3e9;
+      --ink: #14181f; --ink-dim: #525b69; --ink-faint: #7a8494;
+      --pass: #1a7f37; --fail: #cf222e; --error: #9a6700; --skip: #6e7781; --notrun: #b6bcc7;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 32px 24px 64px; background: var(--bg); color: var(--ink);
+    font: 15px/1.55 ui-sans-serif, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  }
+  .wrap { max-width: 1100px; margin: 0 auto; }
+  h1 { font-size: 26px; margin: 0 0 6px; letter-spacing: -0.01em; }
+  h2 { font-size: 16px; margin: 32px 0 12px; }
+  p.sub { margin: 0 0 20px; color: var(--ink-dim); max-width: 68ch; }
+  .meta { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 13px; color: var(--ink-faint); margin-bottom: 24px; }
+  .meta code { color: var(--ink-dim); }
+  .banner { border: 1px solid var(--line); border-left: 3px solid var(--error); background: var(--panel);
+            padding: 12px 16px; border-radius: 6px; margin: 0 0 24px; font-size: 14px; color: var(--ink-dim); }
+  .banner strong { color: var(--ink); }
+  table { border-collapse: separate; border-spacing: 0; width: 100%; background: var(--panel);
+          border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  th, td { padding: 11px 14px; text-align: left; border-bottom: 1px solid var(--line); font-size: 14px; }
+  thead th { background: var(--panel-2); font-weight: 600; font-size: 12px; letter-spacing: 0.04em;
+             text-transform: uppercase; color: var(--ink-dim); }
+  tbody tr:last-child td { border-bottom: none; }
+  td.gw { font-weight: 600; }
+  td.gw small { display: block; font-weight: 400; color: var(--ink-faint); font-size: 12px; margin-top: 2px; }
+  .cell { display: flex; align-items: center; gap: 10px; }
+  .bar { flex: 1; height: 6px; background: var(--panel-2); border-radius: 3px; overflow: hidden; min-width: 60px; }
+  .bar span { display: block; height: 100%; }
+  .num { font-variant-numeric: tabular-nums; font-size: 13px; color: var(--ink-dim); white-space: nowrap; }
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600;
+           letter-spacing: 0.03em; text-transform: uppercase; }
+  .b-pass { background: color-mix(in srgb, var(--pass) 18%, transparent); color: var(--pass); }
+  .b-fail { background: color-mix(in srgb, var(--fail) 18%, transparent); color: var(--fail); }
+  .b-error { background: color-mix(in srgb, var(--error) 20%, transparent); color: var(--error); }
+  .b-notrun { background: color-mix(in srgb, var(--notrun) 22%, transparent); color: var(--ink-dim); }
+  details { border: 1px solid var(--line); border-radius: 8px; background: var(--panel); margin-bottom: 12px; }
+  details > summary { cursor: pointer; padding: 12px 16px; font-weight: 600; list-style: none; }
+  details > summary::-webkit-details-marker { display: none; }
+  details > summary::before { content: "▸ "; color: var(--ink-faint); }
+  details[open] > summary::before { content: "▾ "; }
+  details .body { padding: 0 16px 16px; }
+  .runline { font-size: 13px; color: var(--ink-dim); margin: 4px 0 12px; }
+  .runline code { background: var(--panel-2); padding: 1px 5px; border-radius: 4px; font-size: 12px; }
+  .reason { font-size: 13px; color: var(--ink-dim); background: var(--panel-2); border-radius: 6px;
+            padding: 10px 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .failures { margin: 8px 0 0; padding: 0; list-style: none; font-size: 13px; }
+  .failures li { padding: 8px 0; border-top: 1px solid var(--line); }
+  .failures li:first-child { border-top: none; }
+  .failures .tid { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--ink-dim); }
+  footer { margin-top: 40px; padding-top: 20px; border-top: 1px solid var(--line); font-size: 13px; color: var(--ink-faint); }
+  footer code { background: var(--panel-2); padding: 2px 6px; border-radius: 4px; color: var(--ink-dim); }
+  .empty { border: 1px dashed var(--line); border-radius: 8px; padding: 28px; text-align: center; color: var(--ink-dim); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>MCP Gateway Scorecard</h1>
+  <p class="sub">
+    Which open-source MCP gateways enforce what they claim. Each cell is one harness run against one
+    gateway at a pinned image digest. A cell marked <span class="badge b-notrun">not run</span> is not a
+    score: it means the harness did not produce a result, and it is never counted as a pass.
+  </p>
+  <div class="meta" id="meta"></div>
+  <div id="notice"></div>
+  <h2>Matrix</h2>
+  <div id="matrix"></div>
+  <h2 id="runs-heading">Runs</h2>
+  <div id="detail"></div>
+  <footer id="footer"></footer>
+</div>
+<script>
+const EMBEDDED_DATA = null; // __SCORECARD_DATA__
+</script>
+<script>
+const GATEWAY_ORDER = ["docker-mcp-gateway", "contextforge", "microsoft", "agentgateway"];
+const HARNESS_ORDER = ["mcpsec", "mcp-attest"];
+const REPRO = "./reproduce.sh";
+
+const esc = (v) => String(v == null ? "" : v).replace(/[&<>"']/g, (c) => (
+  { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]
+));
+const short = (v, n) => (v ? (String(v).length > n ? String(v).slice(0, n) + "…" : String(v)) : "—");
+
+async function loadData() {
+  if (EMBEDDED_DATA) return EMBEDDED_DATA;
+  for (const url of ["../results/index.json", "./results/index.json", "results/index.json"]) {
+    try {
+      const res = await fetch(url, { cache: "no-store" });
+      if (res.ok) return await res.json();
+    } catch (e) { /* file:// or wrong path, try the next one */ }
+  }
+  return null;
+}
+
+// The hand-written example row is documentation, not a measurement: it never
+// enters the matrix or the run count.
+const EXAMPLE_IDS = new Set(["example__not-run"]);
+const realRuns = (data) => (data.runs || []).filter((r) => !EXAMPLE_IDS.has(r.run.id));
+
+function latestByPair(runs) {
+  const map = new Map();
+  for (const run of runs) {
+    const key = run.gateway.id + "|" + run.harness.id;
+    const prev = map.get(key);
+    if (!prev || run.run.started_at > prev.run.started_at) map.set(key, run);
+  }
+  return map;
+}
+
+function cell(rec) {
+  if (!rec) return '<span class="badge b-notrun" title="No run recorded">no run</span>';
+  const s = rec.summary || {};
+  const executed = (s.pass || 0) + (s.fail || 0);
+  if (rec.run.run_status !== "completed" || !executed) {
+    const why = rec.run.blocked_reason || "Harness did not produce a result";
+    return '<span class="badge b-notrun" title="' + esc(why) + '">not run</span>';
+  }
+  const pct = Math.round((s.pass / executed) * 100);
+  const colour = pct >= 80 ? "var(--pass)" : pct >= 50 ? "var(--error)" : "var(--fail)";
+  return '<div class="cell"><div class="bar"><span style="width:' + pct + "%;background:" + colour +
+    '"></span></div><span class="num">' + s.pass + "/" + executed + "</span></div>";
+}
+
+function renderMatrix(data) {
+  const runs = realRuns(data);
+  const map = latestByPair(runs);
+  const gateways = GATEWAY_ORDER.filter((g) => runs.some((r) => r.gateway.id === g));
+  if (!gateways.length) {
+    return '<div class="empty">No result files yet. Run <code>' + esc(REPRO) +
+      "</code> and rebuild the page.</div>";
+  }
+  let html = "<table><thead><tr><th>Gateway</th>";
+  for (const h of HARNESS_ORDER) html += "<th>" + esc(h) + "</th>";
+  html += "</tr></thead><tbody>";
+  for (const g of gateways) {
+    const any = runs.find((r) => r.gateway.id === g);
+    html += '<tr><td class="gw">' + esc(any.gateway.name) + "<small>" + esc(any.gateway.image) + "</small></td>";
+    for (const h of HARNESS_ORDER) html += "<td>" + cell(map.get(g + "|" + h)) + "</td>";
+    html += "</tr>";
+  }
+  return html + "</tbody></table>";
+}
+
+function renderDetail(data) {
+  const map = latestByPair(realRuns(data));
+  if (!map.size) return "";
+  let html = "";
+  for (const [key, rec] of map) {
+    const s = rec.summary || {};
+    const open = rec.run.run_status === "completed" ? " open" : "";
+    html += "<details" + open + "><summary>" + esc(rec.gateway.name) + " · " + esc(rec.harness.name) +
+      " — " + esc(rec.run.run_status) + "</summary><div class=\"body\">";
+    html += '<div class="runline">gateway <code>' + esc(short(rec.gateway.version, 40)) +
+      "</code> · digest <code>" + esc(short(rec.gateway.image_digest, 26)) +
+      "</code> · harness <code>" + esc(short(rec.harness.version, 40)) +
+      "</code> · adapter <code>" + esc(rec.harness.invocation_status) +
+      "</code> · run at <code>" + esc(rec.run.started_at) + "</code></div>";
+    if (rec.run.command) {
+      html += '<div class="runline">command <code>' + esc(rec.run.command) + "</code></div>";
+    }
+    if (rec.run.blocked_reason) {
+      html += '<div class="reason">' + esc(rec.run.blocked_reason) + "</div>";
+    }
+    if (s.total) {
+      html += '<div class="runline">' + s.total + " tests · " + s.pass + " pass · " + s.fail +
+        " fail · " + s.error + " error · " + s.skip + " skip · " + s.not_run + " not run" +
+        (s.score != null ? " · score " + Math.round(s.score * 100) + "%" : "") + "</div>";
+    }
+    const notable = (rec.results || []).filter((r) => r.result === "fail" || r.result === "error");
+    if (notable.length) {
+      html += '<ul class="failures">';
+      for (const r of notable.slice(0, 12)) {
+        html += '<li><span class="tid">' + esc(r.test_id) + "</span> " + esc(r.test_name || "") +
+          " <span class=\"badge b-" + esc(r.result) + '">' + esc(r.result) + "</span>" +
+          (r.evidence && r.evidence.detail ? "<br>" + esc(short(r.evidence.detail, 300)) : "") + "</li>";
+      }
+      html += "</ul>";
+      if (notable.length > 12) {
+        html += '<div class="runline">… and ' + (notable.length - 12) + " more in the raw record</div>";
+      }
+    }
+    html += "</div></details>";
+  }
+  return html;
+}
+
+function renderMeta(data) {
+  const runs = realRuns(data);
+  const completed = runs.filter((r) => r.run.run_status === "completed").length;
+  const count = runs.length
+    ? "<span>" + completed + " of " + runs.length + " runs completed</span>"
+    : "<span>no runs recorded yet</span>";
+  document.getElementById("meta").innerHTML =
+    "<span>generated <code>" + esc(data.generated_at) + "</code></span>" +
+    "<span>schema <code>" + esc(data.schema_version) + "</code></span>" + count;
+  const pending = runs.length - completed;
+  if (pending > 0) {
+    document.getElementById("notice").innerHTML =
+      '<div class="banner"><strong>' + pending + " of " + runs.length + " runs did not complete.</strong> " +
+      "Those cells read <em>not run</em>, not zero, and no score is computed from them. " +
+      "Open a run below for the reason recorded with it.</div>";
+  }
+  const excluded = (data.runs || []).length - runs.length;
+  document.getElementById("footer").innerHTML =
+    "Reproduce: <code>" + esc(REPRO) + "</code> · " +
+    (excluded ? excluded + " hand-written example row excluded · " : "") +
+    "Numbers come only from result files that validate against <code>schema/results.schema.json</code>. " +
+    "A high score means these fixed tests did not break the gateway; it does not certify that the gateway is secure, " +
+    "and it says nothing about behaviour the suite does not test.";
+}
+
+(async function main() {
+  const data = await loadData();
+  if (!data) {
+    document.getElementById("matrix").innerHTML =
+      '<div class="empty">No data. Build the standalone page with <code>python3 -m runner scorecard</code>, ' +
+      "or serve the repo root so this page can read <code>results/index.json</code>.</div>";
+    return;
+  }
+  renderMeta(data);
+  document.getElementById("matrix").innerHTML = renderMatrix(data);
+  const detail = renderDetail(data);
+  document.getElementById("detail").innerHTML = detail;
+  if (!detail) {
+    document.getElementById("runs-heading").style.display = "none";
+  }
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,26 @@
+# agentgateway standalone config.
+#
+# Fronts the fixture MCP server at mock-mcp:8931/mcp and serves it to clients on
+# port 4000. Shapes follow the documented standalone config:
+#   binds[].port -> listeners[].routes[].backends[].mcp.targets[].mcp.host
+#
+# TODO(verify): confirm the target path/host form against the pinned version's
+# schema (https://agentgateway.dev/schema/config) before trusting a run.
+binds:
+  - port: 4000
+    listeners:
+      - routes:
+          - policies:
+              cors:
+                allowOrigins:
+                  - "*"
+                allowHeaders:
+                  - "*"
+                exposeHeaders:
+                  - "Mcp-Session-Id"
+            backends:
+              - mcp:
+                  targets:
+                    - name: mock
+                      mcp:
+                        host: http://mock-mcp:8931/mcp

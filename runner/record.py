@@ -1,0 +1,163 @@
+"""Building, writing and indexing run records."""
+
+from __future__ import annotations
+
+import datetime as _dt
+import json
+import os
+import re
+from pathlib import Path
+
+from runner import SCHEMA_VERSION
+from runner import dockerinfo, gateways
+
+
+def utc_now() -> str:
+    return _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def slug(value: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", value.lower()).strip("-")
+
+
+def run_id(gateway_id: str, harness_id: str, started_at: str) -> str:
+    stamp = started_at.replace(":", "").replace("-", "")
+    return f"{gateway_id}__{harness_id}__{stamp}"
+
+
+def summarise(rows: list[dict]) -> dict:
+    counts = {"pass": 0, "fail": 0, "error": 0, "skip": 0, "not-run": 0}
+    for row in rows:
+        counts[row["result"]] = counts.get(row["result"], 0) + 1
+    executed = counts["pass"] + counts["fail"]
+    return {
+        "total": len(rows),
+        "pass": counts["pass"],
+        "fail": counts["fail"],
+        "error": counts["error"],
+        "skip": counts["skip"],
+        "not_run": counts["not-run"],
+        # A score over zero executed tests is not zero, it is unknown.
+        "score": round(counts["pass"] / executed, 4) if executed else None,
+        "availability_score": None,
+    }
+
+
+def build(
+    *,
+    gateway_id: str,
+    harness_id: str,
+    harness_name: str,
+    adapter: str,
+    invocation_status: str,
+    harness_version: str | None,
+    harness_source: str,
+    rows: list[dict],
+    run_status: str,
+    started_at: str,
+    finished_at: str,
+    command: str | None,
+    notes: list[str],
+    blocked_reason: str | None,
+    endpoint: str | None = None,
+) -> dict:
+    gw = gateways.get(gateway_id)
+    image = gateways.image_for(gateway_id)
+    has_docker = dockerinfo.docker_available()
+    digest, image_id = dockerinfo.image_digest(image) if has_docker else (None, None)
+    labels = dockerinfo.image_labels(image) if (has_docker and image_id) else {}
+    # A version is only recorded when the image is actually present locally. The
+    # tag in the compose file is what we asked for, not what ran, so it is never
+    # promoted to "version" on its own.
+    version = None
+    if image_id:
+        version = labels.get("org.opencontainers.image.version") or (
+            image.rsplit(":", 1)[-1] if ":" in image and "@" not in image else None)
+    if version is None:
+        notes = list(notes) + [
+            f"gateway version and digest unresolved: image {image} is not present locally"]
+    base = (endpoint or gw["endpoint"]).rstrip("/")
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "run": {
+            "id": run_id(gateway_id, harness_id, started_at),
+            "started_at": started_at,
+            "finished_at": finished_at,
+            "run_status": run_status,
+            "command": command,
+            "notes": notes,
+            "blocked_reason": blocked_reason,
+        },
+        "gateway": {
+            "id": gateway_id,
+            "name": gw["name"],
+            "version": version,
+            "image": image,
+            "image_digest": digest,
+            "endpoint": base,
+            "mcp_url": f"{base}{gw['mcp_path']}",
+        },
+        "harness": {
+            "id": harness_id,
+            "name": harness_name,
+            "version": harness_version,
+            "adapter": adapter,
+            "invocation_status": invocation_status,
+            "source": harness_source,
+        },
+        "host": dockerinfo.host_info(),
+        "results": rows,
+        "summary": summarise(rows),
+    }
+
+
+def write(record: dict, results_dir: Path) -> Path:
+    results_dir.mkdir(parents=True, exist_ok=True)
+    path = results_dir / f"{record['run']['id']}.json"
+    path.write_text(json.dumps(record, indent=2, sort_keys=False) + "\n", encoding="utf-8")
+    return path
+
+
+def load_all(results_dir: Path, include_examples: bool = False) -> list[dict]:
+    records = []
+    if not results_dir.exists():
+        return records
+    for path in sorted(results_dir.glob("*.json")):
+        if path.name == "index.json":
+            continue
+        if not include_examples and "not-run" in path.name:
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            continue
+        if isinstance(data, dict) and data.get("schema_version") == SCHEMA_VERSION:
+            data["_source_path"] = str(path)
+            records.append(data)
+    records.sort(key=lambda r: r["run"]["started_at"])
+    return records
+
+
+def build_index(results_dir: Path, out: Path | None = None) -> Path:
+    """Write results/index.json: the single file the scorecard page reads."""
+    records = load_all(results_dir, include_examples=True)
+    index = {
+        "schema_version": SCHEMA_VERSION,
+        "generated_at": utc_now(),
+        "run_count": len(records),
+        "completed_count": sum(1 for r in records if r["run"]["run_status"] == "completed"),
+        "runs": records,
+    }
+    target = out or (results_dir / "index.json")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(index, indent=2) + "\n", encoding="utf-8")
+    return target
+
+
+def latest_by_pair(records: list[dict]) -> dict[tuple[str, str], dict]:
+    """Newest record per (gateway, harness). The scorecard shows one cell per pair."""
+    latest: dict[tuple[str, str], dict] = {}
+    for record in sorted(records, key=lambda r: r["run"]["started_at"]):
+        key = (record["gateway"]["id"], record["harness"]["id"])
+        latest[key] = record
+    return latest

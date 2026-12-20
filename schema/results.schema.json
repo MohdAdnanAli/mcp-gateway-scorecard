@@ -1,0 +1,120 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/adnan/mcp-gateway-scorecard/schema/results.schema.json",
+  "title": "MCP Gateway Scorecard run record",
+  "description": "One file per (gateway, harness, run). Every number on the scorecard is read from a file that validates against this schema.",
+  "type": "object",
+  "required": ["schema_version", "run", "gateway", "harness", "host", "results", "summary"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {"const": "1.0.0"},
+    "run": {
+      "type": "object",
+      "required": ["id", "started_at", "finished_at", "run_status"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string", "description": "Stable id: <gateway>__<harness>__<UTC timestamp>."},
+        "started_at": {"type": "string", "format": "date-time"},
+        "finished_at": {"type": "string", "format": "date-time"},
+        "run_status": {
+          "enum": ["completed", "partial", "not-run", "failed"],
+          "description": "completed = harness ran and every row was parsed; partial = harness ran but some rows could not be parsed; not-run = the harness never produced a result (adapter blocked, gateway down); failed = the runner itself errored."
+        },
+        "command": {"type": ["string", "null"], "description": "Exact command executed, for reproduction."},
+        "notes": {"type": "array", "items": {"type": "string"}},
+        "blocked_reason": {"type": ["string", "null"]}
+      }
+    },
+    "gateway": {
+      "type": "object",
+      "required": ["id", "name", "version", "image", "image_digest", "endpoint"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"enum": ["docker-mcp-gateway", "contextforge", "microsoft", "agentgateway"]},
+        "name": {"type": "string"},
+        "version": {"type": ["string", "null"], "description": "Version string as observed (tag, health output or image label). Null when it could not be resolved."},
+        "image": {"type": "string"},
+        "image_digest": {"type": ["string", "null"], "description": "sha256 digest resolved from the local image, not from the tag. Null when unresolved."},
+        "endpoint": {"type": "string"},
+        "mcp_url": {"type": ["string", "null"]}
+      }
+    },
+    "harness": {
+      "type": "object",
+      "required": ["id", "name", "version", "adapter", "invocation_status"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"enum": ["mcpsec", "mcp-attest"]},
+        "name": {"type": "string"},
+        "version": {"type": ["string", "null"], "description": "Installed harness version, as reported by the tool. Null when it could not be resolved."},
+        "adapter": {"type": "string"},
+        "invocation_status": {
+          "enum": ["confirmed", "documented-unverified", "stub"],
+          "description": "confirmed = this adapter's invocation has been executed end to end at least once; documented-unverified = flags taken from upstream docs but never executed here; stub = invocation deliberately left as a TODO."
+        },
+        "source": {"type": "string"}
+      }
+    },
+    "host": {
+      "type": "object",
+      "required": ["os", "arch", "python", "docker_version", "cpu_count", "host_id"],
+      "additionalProperties": false,
+      "properties": {
+        "os": {"type": "string"},
+        "arch": {"type": "string"},
+        "kernel": {"type": ["string", "null"]},
+        "python": {"type": "string"},
+        "docker_version": {"type": ["string", "null"]},
+        "compose_version": {"type": ["string", "null"]},
+        "cpu_count": {"type": "integer"},
+        "memory_mb": {"type": ["integer", "null"]},
+        "host_id": {"type": "string", "description": "sha256(hostname)[:12] so repeated runs on one machine can be grouped without publishing the hostname."}
+      }
+    },
+    "results": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["test_id", "result"],
+        "additionalProperties": false,
+        "properties": {
+          "test_id": {"type": "string"},
+          "test_name": {"type": ["string", "null"]},
+          "group": {"type": ["string", "null"], "description": "MCPSEC property (P1..P10) or attack class (A1..A17), or mcp-attest rule family (AT-AUTHZ, AT-OAUTH, ...)."},
+          "result": {
+            "enum": ["pass", "fail", "error", "skip", "not-run"],
+            "description": "not-run is only ever written for a test that did not execute. A test that did not run is not a test that passed."
+          },
+          "severity": {"type": ["string", "null"]},
+          "duration_ms": {"type": ["integer", "null"]},
+          "evidence": {
+            "type": "object",
+            "additionalProperties": true,
+            "properties": {
+              "detail": {"type": ["string", "null"]},
+              "request": {"type": ["string", "null"]},
+              "response": {"type": ["string", "null"]},
+              "raw_log_path": {"type": ["string", "null"]},
+              "source": {"type": ["string", "null"]}
+            }
+          }
+        }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "required": ["total", "pass", "fail", "error", "skip", "not_run"],
+      "additionalProperties": false,
+      "properties": {
+        "total": {"type": "integer"},
+        "pass": {"type": "integer"},
+        "fail": {"type": "integer"},
+        "error": {"type": "integer"},
+        "skip": {"type": "integer"},
+        "not_run": {"type": "integer"},
+        "score": {"type": ["number", "null"], "description": "pass / (pass + fail). Null when nothing executed. Never computed over not-run rows."},
+        "availability_score": {"type": ["number", "null"], "description": "MCPSEC's separate availability axis, when the harness reports it."}
+      }
+    }
+  }
+}

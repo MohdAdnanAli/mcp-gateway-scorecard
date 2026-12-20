@@ -1,0 +1,52 @@
+{
+  "note": "Pinned versions the scorecard runs against. Update deliberately, in a commit, so a score is always tied to a known image. release_api is what the GitHub Actions release watcher polls.",
+  "locked_at": "2026-12-20",
+  "gateways": {
+    "docker-mcp-gateway": {
+      "name": "Docker MCP Gateway",
+      "image": "docker/mcp-gateway:v0.44.3",
+      "image_env": "DOCKER_MCP_GATEWAY_IMAGE",
+      "repo": "docker/mcp-gateway",
+      "release_api": "https://api.github.com/repos/docker/mcp-gateway/releases/latest",
+      "source": "https://github.com/docker/mcp-gateway"
+    },
+    "contextforge": {
+      "name": "IBM ContextForge",
+      "image": "ghcr.io/ibm/mcp-context-forge:v1.1.2",
+      "image_env": "CONTEXTFORGE_IMAGE",
+      "repo": "IBM/mcp-context-forge",
+      "release_api": "https://api.github.com/repos/IBM/mcp-context-forge/releases/latest",
+      "source": "https://github.com/IBM/mcp-context-forge"
+    },
+    "microsoft": {
+      "name": "Microsoft MCP Gateway",
+      "image": "ghcr.io/microsoft/mcp-gateway:1.0.1",
+      "image_env": "MICROSOFT_MCP_GATEWAY_IMAGE",
+      "repo": "microsoft/mcp-gateway",
+      "release_api": "https://api.github.com/repos/microsoft/mcp-gateway/releases/latest",
+      "source": "https://github.com/microsoft/mcp-gateway"
+    },
+    "agentgateway": {
+      "name": "agentgateway",
+      "image": "cr.agentgateway.dev/agentgateway:v1.8.1",
+      "image_env": "AGENTGATEWAY_IMAGE",
+      "repo": "agentgateway/agentgateway",
+      "release_api": "https://api.github.com/repos/agentgateway/agentgateway/releases/latest",
+      "source": "https://github.com/agentgateway/agentgateway"
+    }
+  },
+  "harnesses": {
+    "mcpsec": {
+      "name": "MCPSEC",
+      "source": "https://github.com/paolovella/vellaveto/tree/main/mcpsec",
+      "package": "mcpsec (crates.io)",
+      "documented_suite_size": "116 test cases / 17 classes in the v1.2.0 README; the crates.io 1.1.0 docs list 64 / 12. The adapter records whichever version is installed."
+    },
+    "mcp-attest": {
+      "name": "mcp-attest",
+      "source": "https://github.com/Balanov/mcp-attest",
+      "package": "mcp-attest (PyPI)",
+      "version_seen": "1.3.2"
+    }
+  }
+}

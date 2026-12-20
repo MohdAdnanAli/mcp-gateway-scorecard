@@ -1,0 +1,148 @@
+# Re-runs the scorecard when a gateway ships a release, and on a weekly schedule.
+#
+# There is no way to subscribe a GitHub workflow to someone else's release event,
+# so the `detect` job polls each upstream repo's latest release and compares it
+# with the pin in gateways/versions.lock.json. A gateway whose pin is behind runs;
+# the rest are skipped. Bump the pin in a commit when you want a new version
+# scored, so every published number stays tied to a known image.
+name: scorecard
+
+on:
+  schedule:
+    - cron: "0 6 * * 1" # Mondays, 06:00 UTC
+  workflow_dispatch:
+    inputs:
+      gateway:
+        description: Gateway to score
+        type: choice
+        default: all
+        options: [all, docker-mcp-gateway, contextforge, microsoft, agentgateway]
+      force:
+        description: Run even if the pin already matches upstream
+        type: boolean
+        default: true
+  repository_dispatch:
+    types: [gateway-release]
+  push:
+    branches: [main]
+    paths:
+      - "runner/**"
+      - "harnesses/**"
+      - "schema/**"
+      - "scorecard/**"
+      - "compose.yaml"
+      - "reproduce.sh"
+      - ".github/workflows/scorecard.yml"
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: scorecard
+  cancel-in-progress: false
+
+jobs:
+  detect:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      any: ${{ steps.plan.outputs.any }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - id: plan
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REQUESTED: ${{ inputs.gateway || 'all' }}
+          FORCE: ${{ inputs.force }}
+        run: python3 .github/scripts/plan_matrix.py
+
+  run:
+    needs: detect
+    if: needs.detect.outputs.any == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.detect.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # Harness installs are best effort on purpose: a harness that is not
+      # installed is recorded as not-run with that reason, which is honest. It
+      # must never be replaced by a skipped run that reads as a pass.
+      - name: Install mcp-attest
+        continue-on-error: true
+        run: pip install mcp-attest
+
+      - name: Install MCPSEC
+        continue-on-error: true
+        run: |
+          if command -v cargo >/dev/null 2>&1; then
+            cargo install mcpsec --locked || echo "mcpsec install failed; runs will be recorded not-run"
+          else
+            echo "no cargo on this runner; mcpsec runs will be recorded not-run"
+          fi
+
+      - name: Score ${{ matrix.gateway }}
+        env:
+          # Adapters that have never been executed end to end stay off unless this
+          # is set. See the TODO block in each adapter before turning it on.
+          SCORECARD_ALLOW_UNVERIFIED_ADAPTERS: ${{ vars.SCORECARD_ALLOW_UNVERIFIED_ADAPTERS || '0' }}
+        run: ./reproduce.sh ${{ matrix.gateway }}
+
+      - name: Validate the records this run produced
+        run: python3 -m runner validate
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: results-${{ matrix.gateway }}
+          path: |
+            results/*.json
+            results/raw/**
+          if-no-files-found: warn
+          retention-days: 90
+
+  publish:
+    needs: [detect, run]
+    if: always() && needs.detect.outputs.any == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: results-*
+          merge-multiple: true
+          path: results
+
+      - name: Rebuild index and page
+        run: |
+          python3 -m runner index
+          python3 -m runner scorecard
+          python3 -m runner validate
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: scorecard-html
+          path: dist/index.html
+          retention-days: 90
+
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+      - uses: actions/deploy-pages@v4

@@ -1,0 +1,12 @@
+.env
+.env.local
+dist/
+__pycache__/
+*.pyc
+results/**/raw/
+!results/.gitkeep
+!results/example.not-run.json
+.venv/
+node_modules/
+.next/
+gateways/agentgateway/config.generated.yaml

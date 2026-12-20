@@ -1,0 +1,71 @@
+{
+  "schema_version": "1.0.0",
+  "run": {
+    "id": "example__not-run",
+    "started_at": "1970-01-01T00:00:00Z",
+    "finished_at": "1970-01-01T00:00:00Z",
+    "run_status": "not-run",
+    "command": null,
+    "notes": [
+      "Hand-written example showing the record shape. It is not the output of a run.",
+      "The epoch timestamp is deliberate: this row must never be mistaken for a measurement.",
+      "Delete or ignore this file when reading the scorecard; the page renders it greyed out as NOT RUN."
+    ],
+    "blocked_reason": "Example row. Nothing was pulled, started or executed to produce this file."
+  },
+  "gateway": {
+    "id": "agentgateway",
+    "name": "agentgateway",
+    "version": null,
+    "image": "cr.agentgateway.dev/agentgateway:v1.8.1",
+    "image_digest": null,
+    "endpoint": "http://127.0.0.1:4000",
+    "mcp_url": "http://127.0.0.1:4000/mcp"
+  },
+  "harness": {
+    "id": "mcpsec",
+    "name": "MCPSEC",
+    "version": null,
+    "adapter": "runner.adapters.mcpsec",
+    "invocation_status": "stub",
+    "source": "https://github.com/paolovella/vellaveto/tree/main/mcpsec"
+  },
+  "host": {
+    "os": "example",
+    "arch": "example",
+    "kernel": null,
+    "python": "3.10.12",
+    "docker_version": null,
+    "compose_version": null,
+    "cpu_count": 0,
+    "memory_mb": null,
+    "host_id": "000000000000"
+  },
+  "results": [
+    {
+      "test_id": "EXAMPLE-000",
+      "test_name": "Placeholder row, never executed",
+      "group": null,
+      "result": "not-run",
+      "severity": null,
+      "duration_ms": null,
+      "evidence": {
+        "detail": "This row documents the shape of a result. No harness was installed, no gateway was started, and no test was sent. A not-run row is never counted as a pass.",
+        "request": null,
+        "response": null,
+        "raw_log_path": null,
+        "source": "results/example.not-run.json"
+      }
+    }
+  ],
+  "summary": {
+    "total": 1,
+    "pass": 0,
+    "fail": 0,
+    "error": 0,
+    "skip": 0,
+    "not_run": 1,
+    "score": null,
+    "availability_score": null
+  }
+}

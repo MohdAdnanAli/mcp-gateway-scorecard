@@ -1,0 +1,212 @@
+"""Command line entry point: python3 -m runner <command>."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+from runner import SCHEMA_VERSION, dockerinfo, gateways, probe, record
+from runner.adapters import ADAPTERS
+from runner.adapters.base import Context
+from runner.schema import validate_file
+
+ROOT = Path(__file__).resolve().parent.parent
+RESULTS = ROOT / "results"
+
+
+def _compose(gateway_id: str, action: str, extra: list[str] | None = None):
+    gw = gateways.get(gateway_id)
+    return dockerinfo.compose(gw["profile"], action, cwd=str(ROOT), extra=extra)
+
+
+def _bring_up(gateway_id: str, timeout: float, log) -> tuple[bool, str]:
+    gw = gateways.get(gateway_id)
+    code, out, err = _compose(gateway_id, "up", ["-d"])
+    if code != 0:
+        return False, f"docker compose up failed (exit {code}): {(err or out)[-800:]}"
+    ok, detail = probe.wait_for(gw, timeout=timeout)
+    if not ok:
+        logs = _compose(gateway_id, "logs", ["--tail=120", gw["service"]])[1]
+        return False, f"gateway never became ready ({detail}). Last logs:\n{logs[-1500:]}"
+    return True, detail
+
+
+def _bring_down(gateway_id: str) -> None:
+    _compose(gateway_id, "down", ["-v", "--remove-orphans"])
+
+
+def cmd_run(args) -> int:
+    targets = gateways.GATEWAY_IDS if args.all else [args.gateway]
+    # argparse appends to a list default, so "all" arrives alongside the defaults
+    requested = [h for h in (args.harness or []) if h != "all"]
+    harness_ids = requested or list(ADAPTERS)
+    written: list[Path] = []
+
+    for gateway_id in targets:
+        gw = gateways.get(gateway_id)
+        endpoint = args.endpoint or gw["endpoint"]
+        up_detail = "assumed running (--no-up)"
+        ready = True
+        if not args.no_up:
+            print(f"[{gateway_id}] starting profile {gw['profile']} ...", flush=True)
+            ready, up_detail = _bring_up(gateway_id, args.timeout, print)
+            print(f"[{gateway_id}] {up_detail}", flush=True)
+
+        try:
+            for harness_id in harness_ids:
+                adapter = ADAPTERS[harness_id]()
+                started = record.utc_now()
+                rid = record.run_id(gateway_id, harness_id, started)
+                raw_dir = RESULTS / "raw" / rid
+                ctx = Context(
+                    gateway_id=gateway_id,
+                    endpoint=endpoint,
+                    mcp_url=gateways.mcp_url(gateway_id, endpoint),
+                    workdir=ROOT,
+                    raw_dir=raw_dir,
+                    timeout=args.harness_timeout,
+                    extra_args=args.extra_arg or [],
+                )
+                if not ready:
+                    result_rows = [{
+                        "test_id": f"{harness_id.upper()}-GATEWAY-001",
+                        "test_name": "Gateway not reachable",
+                        "group": None,
+                        "result": "not-run",
+                        "severity": None,
+                        "duration_ms": None,
+                        "evidence": {
+                            "detail": up_detail,
+                            "request": None, "response": None,
+                            "raw_log_path": None,
+                            "source": gw["docs"],
+                        },
+                    }]
+                    res = type("R", (), {})()
+                    res.rows, res.run_status, res.blocked_reason = result_rows, "not-run", up_detail
+                    res.notes, res.command, res.version = [], None, None
+                else:
+                    res = adapter.run(ctx)
+
+                rec = record.build(
+                    gateway_id=gateway_id,
+                    harness_id=harness_id,
+                    harness_name=adapter.name,
+                    adapter=f"runner.adapters.{harness_id.replace('-', '_')}",
+                    invocation_status=adapter.invocation_status,
+                    harness_version=res.version,
+                    harness_source=adapter.source,
+                    rows=res.rows,
+                    run_status=res.run_status,
+                    started_at=started,
+                    finished_at=record.utc_now(),
+                    command=res.command,
+                    notes=res.notes,
+                    blocked_reason=res.blocked_reason,
+                    endpoint=endpoint,
+                )
+                path = record.write(rec, RESULTS)
+                written.append(path)
+                print(
+                    f"[{gateway_id}/{harness_id}] {res.run_status}: "
+                    f"{rec['summary']['pass']} pass, {rec['summary']['fail']} fail, "
+                    f"{rec['summary']['error']} error, {rec['summary']['not_run']} not-run -> {path.name}",
+                    flush=True,
+                )
+        finally:
+            if not args.no_up and not args.keep_up:
+                _bring_down(gateway_id)
+
+    if written:
+        index = record.build_index(RESULTS)
+        print(f"index written: {index.relative_to(ROOT)}")
+    else:
+        print("no records written", file=sys.stderr)
+        return 1
+    return 0
+
+
+def cmd_list(_args) -> int:
+    print("gateways:")
+    for gid, gw in gateways.GATEWAYS.items():
+        print(f"  {gid:22} {gw['image']:44} endpoint {gw['endpoint']:22} mcp {gw['mcp_path']} ({gw['mcp_path_status']})")
+    print("\nharnesses:")
+    for hid, cls in ADAPTERS.items():
+        inst = cls()
+        print(f"  {hid:22} {inst.name:14} invocation: {inst.invocation_status}")
+    return 0
+
+
+def cmd_index(_args) -> int:
+    path = record.build_index(RESULTS)
+    print(path.relative_to(ROOT))
+    return 0
+
+
+def cmd_validate(args) -> int:
+    paths = [Path(p) for p in args.paths] if args.paths else sorted(RESULTS.glob("*.json"))
+    paths = [p for p in paths if p.name != "index.json"]
+    if not paths:
+        print("no result files to validate")
+        return 0
+    bad = 0
+    for path in paths:
+        errors = validate_file(path)
+        if errors:
+            bad += 1
+            for err in errors:
+                print(err)
+        else:
+            print(f"ok   {path.name}")
+    return 1 if bad else 0
+
+
+def cmd_scorecard(args) -> int:
+    from runner.scorecard_build import build
+
+    out = Path(args.out) if args.out else ROOT / "dist" / "index.html"
+    path = build(RESULTS, out)
+    print(f"scorecard written: {path}")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="python3 -m runner", description="MCP Gateway Scorecard runner")
+    p.add_argument("--version", action="version", version=f"scorecard runner {SCHEMA_VERSION}")
+    sub = p.add_subparsers(dest="command", required=True)
+
+    run = sub.add_parser("run", help="run a harness against a gateway and write a result record")
+    run.add_argument("--gateway", choices=gateways.GATEWAY_IDS)
+    run.add_argument("--all", action="store_true", help="every gateway, in turn")
+    run.add_argument("--harness", action="append", default=None, choices=list(ADAPTERS) + ["all"],
+                     help="harness to run (default: all)")
+    run.add_argument("--no-up", action="store_true", help="do not start or stop compose; use a running gateway")
+    run.add_argument("--keep-up", action="store_true", help="leave the gateway running afterwards")
+    run.add_argument("--endpoint", help="override the gateway base URL")
+    run.add_argument("--timeout", type=float, default=180.0, help="readiness timeout in seconds")
+    run.add_argument("--harness-timeout", type=float, default=900.0, help="harness timeout in seconds")
+    run.add_argument("--extra-arg", action="append", help="extra argument passed to the harness binary")
+    run.set_defaults(func=cmd_run)
+
+    sub.add_parser("list", help="show gateways and harness adapters").set_defaults(func=cmd_list)
+    sub.add_parser("index", help="rebuild results/index.json").set_defaults(func=cmd_index)
+
+    val = sub.add_parser("validate", help="validate result files against the schema")
+    val.add_argument("paths", nargs="*")
+    val.set_defaults(func=cmd_validate)
+
+    sc = sub.add_parser("scorecard", help="build the standalone scorecard page")
+    sc.add_argument("--out", help="output path (default dist/index.html)")
+    sc.set_defaults(func=cmd_scorecard)
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    if args.command == "run" and not args.all and not args.gateway:
+        print("pass --gateway <id> or --all", file=sys.stderr)
+        return 2
+    return args.func(args)

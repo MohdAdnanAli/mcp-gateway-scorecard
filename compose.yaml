@@ -1,0 +1,103 @@
+# MCP Gateway Scorecard - gateways under test.
+#
+# Every gateway sits behind its own Compose profile, so nothing starts unless you
+# ask for it:   docker compose --profile agentgateway up -d
+#
+# Image tags are pinned to the versions recorded in gateways/versions.lock.json.
+# Override any of them with the matching environment variable.
+
+name: mcp-gateway-scorecard
+
+x-gateway-common: &gateway-common
+  restart: "no"
+  networks: [scorecard]
+
+services:
+  # ---------------------------------------------------------------- fixture --
+  # A small MCP server so each gateway has a real backend to front. It is a
+  # test fixture, not a spec-complete MCP implementation. See fixtures/mock-mcp.
+  mock-mcp:
+    build: ./fixtures/mock-mcp
+    image: mcp-gateway-scorecard/mock-mcp:0.1.0
+    networks: [scorecard]
+    expose: ["8931"]
+    environment:
+      MOCK_MCP_PORT: "8931"
+      # Set to a token to require `Authorization: Bearer <token>` on /mcp.
+      MOCK_MCP_TOKEN: ${MOCK_MCP_TOKEN:-}
+
+  # ------------------------------------------------------- docker/mcp-gateway --
+  # Docker's MCP Gateway. Needs the Docker socket: it starts each MCP server as
+  # its own container. Flags follow the documented container invocation.
+  docker-mcp-gateway:
+    <<: *gateway-common
+    profiles: ["docker-mcp-gateway"]
+    image: ${DOCKER_MCP_GATEWAY_IMAGE:-docker/mcp-gateway:v0.44.3}
+    ports: ["8811:8811"]
+    command:
+      - --transport=sse
+      - --port=8811
+      - --servers=${DOCKER_MCP_GATEWAY_SERVERS:-duckduckgo}
+      - --watch=false
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - docker-mcp-config:/mcp
+    environment:
+      # Optional shared secret for the localhost SSE endpoint.
+      MCP_GATEWAY_AUTH_TOKEN: ${MCP_GATEWAY_AUTH_TOKEN:-}
+
+  # ------------------------------------------------------- IBM ContextForge ----
+  # Refuses to start with placeholder secrets, so .env must carry real ones.
+  # `reproduce.sh` generates them if .env is missing.
+  contextforge:
+    <<: *gateway-common
+    profiles: ["contextforge"]
+    image: ${CONTEXTFORGE_IMAGE:-ghcr.io/ibm/mcp-context-forge:v1.1.2}
+    ports: ["4444:4444"]
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "4444"
+      MCPGATEWAY_UI_ENABLED: "true"
+      MCPGATEWAY_ADMIN_API_ENABLED: "true"
+      AUTH_REQUIRED: "true"
+      JWT_SECRET_KEY: ${CONTEXTFORGE_JWT_SECRET_KEY:?run ./reproduce.sh once, or set CONTEXTFORGE_JWT_SECRET_KEY in .env}
+      AUTH_ENCRYPTION_SECRET: ${CONTEXTFORGE_AUTH_ENCRYPTION_SECRET:?run ./reproduce.sh once, or set CONTEXTFORGE_AUTH_ENCRYPTION_SECRET in .env}
+      PLATFORM_ADMIN_EMAIL: ${CONTEXTFORGE_ADMIN_EMAIL:-admin@example.com}
+      PLATFORM_ADMIN_PASSWORD: ${CONTEXTFORGE_ADMIN_PASSWORD:?run ./reproduce.sh once, or set CONTEXTFORGE_ADMIN_PASSWORD in .env}
+      PLATFORM_ADMIN_FULL_NAME: "Platform Administrator"
+      DATABASE_URL: "sqlite:////data/mcp.db"
+      SECURE_COOKIES: "false"
+    volumes:
+      - contextforge-data:/data
+
+  # ------------------------------------------------- microsoft/mcp-gateway -----
+  # Kubernetes-native: it registers tools by creating pods through the Kubernetes
+  # API. This profile is expected to come up and fail readiness outside a cluster.
+  # Kept in the matrix so the gap is visible rather than assumed away.
+  microsoft-mcp-gateway:
+    <<: *gateway-common
+    profiles: ["microsoft"]
+    image: ${MICROSOFT_MCP_GATEWAY_IMAGE:-ghcr.io/microsoft/mcp-gateway:1.0.1}
+    ports: ["8080:8080"]
+    environment:
+      ASPNETCORE_URLS: "http://0.0.0.0:8080"
+      Kubernetes__Namespace: ${MICROSOFT_MCP_GATEWAY_NAMESPACE:-adapter}
+
+  # ------------------------------------------------------------- agentgateway --
+  agentgateway:
+    <<: *gateway-common
+    profiles: ["agentgateway"]
+    image: ${AGENTGATEWAY_IMAGE:-cr.agentgateway.dev/agentgateway:v1.8.1}
+    ports: ["4000:4000"]
+    volumes:
+      - ./gateways/agentgateway/config.yaml:/config.yaml:ro
+    command: ["-f", "/config.yaml"]
+    depends_on: [mock-mcp]
+
+networks:
+  scorecard:
+    name: mcp-gateway-scorecard
+
+volumes:
+  docker-mcp-config:
+  contextforge-data:

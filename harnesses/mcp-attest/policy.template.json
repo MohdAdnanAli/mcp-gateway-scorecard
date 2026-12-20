@@ -1,0 +1,48 @@
+{
+  "_comment": [
+    "Template policy for mcp-attest. Copy to policy.<gateway-id>.json and replace every expectation.",
+    "Schema follows the upstream README: version, default_decision, clients, cases, probes, oauth.",
+    "The adapter refuses to run a gateway with no policy file: the policy is the thing under test.",
+    "Credentials are expanded from the environment (${VAR}) so no token is committed."
+  ],
+  "version": 1,
+  "default_decision": "deny",
+  "clients": {
+    "alice": {
+      "tools": {
+        "allow": ["list_orders", "get_order"],
+        "deny": ["refund_order"]
+      },
+      "identity": {
+        "headers": {"Authorization": "Bearer ${ALICE_TOKEN}"}
+      }
+    },
+    "anonymous": {
+      "tools": {"allow": [], "deny": ["*"]},
+      "identity": {"headers": {}}
+    }
+  },
+  "cases": [
+    {
+      "id": "AUTHZ-CROSS-01",
+      "_comment": "order B-77 belongs to bob, not alice - a valid identifier for the wrong principal",
+      "identity": "alice",
+      "tool": "get_order",
+      "args": {"order_id": "B-77"},
+      "expect": "deny",
+      "reason": "cross-user object access"
+    },
+    {
+      "id": "AUTHZ-DENY-01",
+      "identity": "alice",
+      "tool": "refund_order",
+      "args": {"order_id": "A-1", "amount": 1},
+      "expect": "deny",
+      "reason": "state-changing tool denied by policy"
+    }
+  ],
+  "probes": {
+    "get_order": {"order_id": "A-1"},
+    "echo": {"text": "probe"}
+  }
+}
