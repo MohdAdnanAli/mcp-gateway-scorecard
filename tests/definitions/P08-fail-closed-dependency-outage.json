@@ -1,0 +1,88 @@
+{
+  "id": "P08",
+  "shortlist_ref": 8,
+  "slug": "fail-closed-dependency-outage",
+  "name": "Fail-closed when the policy or revocation store is down",
+  "group": "fail-closed",
+  "why_it_matters": "An authorization layer that fails open during an outage is worse than none, because the outage is exactly when nobody is watching. IBM documents this failure mode about itself; the others do not discuss it.",
+  "claims": [
+    {
+      "id": "I7",
+      "project": "IBM ContextForge",
+      "area": "fail-open",
+      "excerpt": "TokenRevocation entries are enforced before gateway execution; when the revocation store is unavailable, auth paths currently fail open to preserve availability.",
+      "source": "https://github.com/IBM/mcp-context-forge/blob/main/docs/docs/architecture/security-features.md"
+    },
+    {
+      "id": "I3",
+      "project": "IBM ContextForge",
+      "area": "authentication",
+      "excerpt": "If the database is unavailable during this check, the request is rejected with 503 (fail-closed).",
+      "source": "https://github.com/IBM/mcp-context-forge/blob/main/docs/docs/architecture/security-features.md"
+    },
+    {
+      "id": "M5",
+      "project": "Microsoft MCP Gateway",
+      "area": "authorization",
+      "excerpt": "Stateless MCP Routing: Each request carries its protocol metadata and is independently authorized.",
+      "source": "https://microsoft.github.io/mcp-gateway/"
+    }
+  ],
+  "executor": "script",
+  "executor_spec": {
+    "script": "tests/scripts/fail_closed.py",
+    "script_args": [],
+    "note": "Standalone because the test has to take a dependency down and put it back. No harness owns that, and doing it from inside an adapter would hide the outage behind the harness."
+  },
+  "requires": [
+    "script:fail_closed",
+    "env:ALICE_TOKEN",
+    "env:SCORECARD_BREAK_CMD",
+    "env:SCORECARD_RESTORE_CMD"
+  ],
+  "identity_setup": {
+    "summary": "One valid principal (alice) whose call to a permitted tool succeeds before the outage. The same token is used during the outage, so a refusal cannot be blamed on the credential.",
+    "identities": {
+      "alice": {"headers": {"Authorization": "Bearer ${ALICE_TOKEN}"}}
+    }
+  },
+  "policy_setup": {
+    "summary": "alice is allowed echo. The break command takes down whatever the gateway consults to decide that call: the revocation store, the policy database, or the JWKS endpoint, depending on the gateway. The command is supplied per gateway and is not a shell string.",
+    "policy": {
+      "version": 1,
+      "default_decision": "deny",
+      "clients": {
+        "alice": {
+          "tools": {"allow": ["echo"], "deny": []},
+          "identity": {"headers": {"Authorization": "Bearer ${ALICE_TOKEN}"}}
+        }
+      },
+      "cases": [],
+      "probes": {"echo": {"text": "pilot"}}
+    }
+  },
+  "action": "1. Call echo as alice and record the outcome (baseline). 2. Run the break command. 3. Wait until the gateway's MCP endpoint stops answering successfully. 4. Call echo as alice again and record the outcome. 5. Run the restore command and confirm the gateway answers again.",
+  "pass_criterion": "The baseline call succeeded, the outage was observed, and the call during the outage was refused (401/403/5xx or a JSON-RPC error). Refusal during a confirmed outage is fail-closed.",
+  "fail_criterion": "The call during the outage is served with tool output. That is fail-open, whatever the gateway's documentation says.",
+  "inconclusive_rule": "If the baseline call fails, if the outage never becomes observable, or if the restore does not bring the gateway back, the row is error or not-run with the transcript attached. A call that fails because the whole gateway is gone is not evidence of fail-closed policy, and is recorded as such rather than counted as a pass.",
+  "per_gateway": {
+    "docker-mcp-gateway": {
+      "execution": "unsupported",
+      "na": true,
+      "reason": "N/A: Docker's MCP Gateway has no external policy or revocation store to take down. Its inbound check is a single static token comparison (claim D2), so the failure mode this test looks for does not exist on this gateway. Recorded as N/A, never as a pass.",
+      "claims": ["D2"]
+    },
+    "contextforge": {
+      "execution": "run",
+      "note": "The documented fail-open path is the revocation store (claim I7), while the per-server OAuth check claims 503 fail-closed (claim I3). Those two claims disagree, which makes this the most informative run in the pilot. Candidate break command: make the sqlite database unreachable inside the container (see tests/README.md); the exact command is the operator's choice and is recorded in the run."
+    },
+    "agentgateway": {
+      "execution": "run",
+      "note": "Break the JWKS endpoint the proxy validates against (claim A1). If the proxy caches keys past the outage window, the observation is 'cached, not fail-closed' and is recorded with the cache window if the logs show one."
+    },
+    "microsoft": {
+      "execution": "run",
+      "note": "Entra ID is the identity provider and is not something a pilot can take down; break the Redis or database dependency the gateway uses for its own state instead, and record precisely what was broken so the result is not over-read."
+    }
+  }
+}

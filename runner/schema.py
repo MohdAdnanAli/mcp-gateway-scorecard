@@ -61,12 +61,21 @@ def _validate(value, schema: dict, path: str, errors: list[str]) -> None:
             _validate(item, schema["items"], f"{path}[{i}]", errors)
 
 
+def validate_with(value, schema_path: Path) -> list[str]:
+    """Validate any value against any schema file this subset validator can read.
+
+    Used for the test definitions in tests/schema/ as well as run records, so a
+    malformed definition is caught before it can produce a row.
+    """
+    schema = json.loads(Path(schema_path).read_text(encoding="utf-8"))
+    errors: list[str] = []
+    _validate(value, schema, "$", errors)
+    return errors
+
+
 def validate_record(record: dict, schema_path: Path | None = None) -> list[str]:
     schema_path = schema_path or Path(__file__).resolve().parent.parent / "schema" / "results.schema.json"
-    schema = json.loads(schema_path.read_text(encoding="utf-8"))
-    errors: list[str] = []
-    _validate(record, schema, "$", errors)
-    return errors
+    return validate_with(record, schema_path)
 
 
 def validate_file(path: Path) -> list[str]:

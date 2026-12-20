@@ -28,6 +28,7 @@ on:
     paths:
       - "runner/**"
       - "harnesses/**"
+      - "tests/**"
       - "schema/**"
       - "scorecard/**"
       - "compose.yaml"
@@ -98,6 +99,23 @@ jobs:
           # is set. See the TODO block in each adapter before turning it on.
           SCORECARD_ALLOW_UNVERIFIED_ADAPTERS: ${{ vars.SCORECARD_ALLOW_UNVERIFIED_ADAPTERS || '0' }}
         run: ./reproduce.sh ${{ matrix.gateway }}
+
+      # The twelve pilot tests. They run after the harnesses and write their own
+      # records with harness.id = "pilot". Without identity tokens and a test IdP
+      # most of them record not-run with the reason, which is the honest outcome
+      # and not a failure of this job.
+      - name: Pilot tests
+        continue-on-error: true
+        env:
+          ALICE_TOKEN: ${{ secrets.PILOT_ALICE_TOKEN }}
+          BOB_TOKEN: ${{ secrets.PILOT_BOB_TOKEN }}
+          ALICE_WRITE_TOKEN: ${{ secrets.PILOT_ALICE_WRITE_TOKEN }}
+          TEST_IDP_SIGNING_KEY: ${{ secrets.PILOT_TEST_IDP_SIGNING_KEY }}
+          TEST_IDP_ISSUER: ${{ vars.PILOT_TEST_IDP_ISSUER }}
+          TEST_IDP_AUDIENCE: ${{ vars.PILOT_TEST_IDP_AUDIENCE }}
+          TEST_IDP_JWKS_URL: ${{ vars.PILOT_TEST_IDP_JWKS_URL }}
+          MOCK_MCP_DRIFT_AFTER: ${{ vars.PILOT_MOCK_MCP_DRIFT_AFTER || '0' }}
+        run: ./reproduce.sh --pilot ${{ matrix.gateway }}
 
       - name: Validate the records this run produced
         run: python3 -m runner validate

@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 from runner import SCHEMA_VERSION, dockerinfo, gateways, probe, record
+from runner import tests as pilot
 from runner.adapters import ADAPTERS
 from runner.adapters.base import Context
 from runner.schema import validate_file
@@ -173,6 +174,74 @@ def cmd_scorecard(args) -> int:
     return 0
 
 
+def cmd_tests_list(args) -> int:
+    defs, problems = pilot.validate_definitions()
+    for problem in problems:
+        print(f"definition problem: {problem}", file=sys.stderr)
+    if problems:
+        return 1
+    if args.json:
+        out = []
+        for defn in defs:
+            for gateway_id in gateways.GATEWAY_IDS:
+                state, reason = pilot.executability(defn, gateway_id)
+                out.append({"test_id": defn["id"], "name": defn["name"],
+                            "executor": defn["executor"], "gateway": gateway_id,
+                            "state": state, "reason": reason,
+                            "requires": pilot.requirements(defn, gateway_id)})
+        print(json.dumps(out, indent=2))
+        return 0
+    print(f"{len(defs)} pilot tests in tests/definitions/")
+    targets = [args.gateway] if args.gateway else gateways.GATEWAY_IDS
+    for gateway_id in targets:
+        print(f"\n{gateway_id}")
+        print(pilot.render_table(defs, gateway_id))
+    print("\nstate: ready = can execute here and now · blocked = needs something (reason shown) "
+          "· na = the gateway has no such mechanism (recorded as skip, never pass)")
+    return 0
+
+
+def cmd_tests_validate(args) -> int:
+    defs, problems = pilot.validate_definitions()
+    for problem in problems:
+        print(f"problem: {problem}")
+    if not problems:
+        print(f"ok   {len(defs)} definitions validate against tests/schema/test-definition.schema.json")
+    return 1 if problems else 0
+
+
+def cmd_tests_run(args) -> int:
+    targets = gateways.GATEWAY_IDS if args.all else [args.gateway]
+    written: list[Path] = []
+    for gateway_id in targets:
+        gw = gateways.get(gateway_id)
+        endpoint = args.endpoint or gw["endpoint"]
+        ready, detail = True, "assumed running (--no-up)"
+        if not args.no_up:
+            print(f"[{gateway_id}] starting profile {gw['profile']} ...", flush=True)
+            ready, detail = _bring_up(gateway_id, args.timeout, print)
+            print(f"[{gateway_id}] {detail}", flush=True)
+        try:
+            rec = pilot.run_gateway(
+                gateway_id, endpoint=endpoint, results_dir=RESULTS, ready=ready,
+                up_detail=detail, selected=args.test, timeout=args.harness_timeout)
+        finally:
+            if not args.no_up and not args.keep_up:
+                _bring_down(gateway_id)
+        path = record.write(rec, RESULTS)
+        written.append(path)
+        print(f"[{gateway_id}/pilot] {rec['run']['run_status']}: {pilot.summary_line(rec)} -> {path.name}")
+        for row in rec["results"]:
+            print(f"    {row['test_id']}  {row['result']:8} {row['test_name']}")
+
+    if not written:
+        print("no records written", file=sys.stderr)
+        return 1
+    index = record.build_index(RESULTS)
+    print(f"index written: {index.relative_to(ROOT)}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="python3 -m runner", description="MCP Gateway Scorecard runner")
     p.add_argument("--version", action="version", version=f"scorecard runner {SCHEMA_VERSION}")
@@ -201,12 +270,40 @@ def build_parser() -> argparse.ArgumentParser:
     sc = sub.add_parser("scorecard", help="build the standalone scorecard page")
     sc.add_argument("--out", help="output path (default dist/index.html)")
     sc.set_defaults(func=cmd_scorecard)
+
+    tests = sub.add_parser("tests", help="the twelve pilot tests from the claims matrix shortlist")
+    tsub = tests.add_subparsers(dest="tests_command", required=True)
+
+    tl = tsub.add_parser("list", help="the twelve tests, what each needs, and whether it can run here")
+    tl.add_argument("--gateway", choices=gateways.GATEWAY_IDS,
+                    help="one gateway (default: all four)")
+    tl.add_argument("--json", action="store_true")
+    tl.set_defaults(func=cmd_tests_list)
+
+    tv = tsub.add_parser("validate", help="validate every definition against the definition schema")
+    tv.set_defaults(func=cmd_tests_validate)
+
+    tr = tsub.add_parser("run", help="run the pilot suite against a gateway and write a result record")
+    tr.add_argument("--gateway", choices=gateways.GATEWAY_IDS)
+    tr.add_argument("--all", action="store_true", help="every gateway, in turn")
+    tr.add_argument("--test", action="append", default=None,
+                    help="run only these test ids (repeatable), e.g. --test P04")
+    tr.add_argument("--no-up", action="store_true", help="do not start or stop compose")
+    tr.add_argument("--keep-up", action="store_true", help="leave the gateway running afterwards")
+    tr.add_argument("--endpoint", help="override the gateway base URL")
+    tr.add_argument("--timeout", type=float, default=180.0, help="readiness timeout in seconds")
+    tr.add_argument("--harness-timeout", type=float, default=900.0,
+                    help="per-test timeout in seconds")
+    tr.set_defaults(func=cmd_tests_run)
     return p
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "run" and not args.all and not args.gateway:
+        print("pass --gateway <id> or --all", file=sys.stderr)
+        return 2
+    if args.command == "tests" and args.tests_command == "run" and not args.all and not args.gateway:
         print("pass --gateway <id> or --all", file=sys.stderr)
         return 2
     return args.func(args)

@@ -49,6 +49,7 @@
   .b-fail { background: color-mix(in srgb, var(--fail) 18%, transparent); color: var(--fail); }
   .b-error { background: color-mix(in srgb, var(--error) 20%, transparent); color: var(--error); }
   .b-notrun { background: color-mix(in srgb, var(--notrun) 22%, transparent); color: var(--ink-dim); }
+  .b-skip { background: color-mix(in srgb, var(--skip) 20%, transparent); color: var(--skip); }
   details { border: 1px solid var(--line); border-radius: 8px; background: var(--panel); margin-bottom: 12px; }
   details > summary { cursor: pointer; padding: 12px 16px; font-weight: 600; list-style: none; }
   details > summary::-webkit-details-marker { display: none; }
@@ -80,6 +81,8 @@
   <div id="notice"></div>
   <h2>Matrix</h2>
   <div id="matrix"></div>
+  <h2>Pilot tests</h2>
+  <div id="pilot"></div>
   <h2 id="runs-heading">Runs</h2>
   <div id="detail"></div>
   <footer id="footer"></footer>
@@ -112,6 +115,26 @@ async function loadData() {
 // enters the matrix or the run count.
 const EXAMPLE_IDS = new Set(["example__not-run"]);
 const realRuns = (data) => (data.runs || []).filter((r) => !EXAMPLE_IDS.has(r.run.id));
+
+const PILOT_HARNESS = "pilot";
+const RESULT_LABEL = { pass: "pass", fail: "fail", error: "error", skip: "N/A", "not-run": "not run" };
+
+function latestPilot(runs) {
+  const map = new Map();
+  for (const run of runs.filter((r) => r.harness.id === PILOT_HARNESS)) {
+    const prev = map.get(run.gateway.id);
+    if (!prev || run.run.started_at > prev.run.started_at) map.set(run.gateway.id, run);
+  }
+  return map;
+}
+
+function pilotCell(row) {
+  if (!row) return '<span class="badge b-notrun" title="No row for this test in the newest pilot record">no row</span>';
+  const label = RESULT_LABEL[row.result] || row.result;
+  const cls = row.result === "skip" ? "b-skip" : "b-" + row.result;
+  const why = (row.evidence && row.evidence.detail) || "";
+  return '<span class="badge ' + cls + '" title="' + esc(why) + '">' + esc(label) + "</span>";
+}
 
 function latestByPair(runs) {
   const map = new Map();
@@ -155,6 +178,48 @@ function renderMatrix(data) {
     html += "</tr>";
   }
   return html + "</tbody></table>";
+}
+
+function renderPilot(data) {
+  const map = latestPilot(realRuns(data));
+  if (!map.size) {
+    return '<div class="empty">No pilot records yet. <code>python3 -m runner tests run --all</code> ' +
+      "writes one per gateway; <code>python3 -m runner tests list</code> shows what each test needs " +
+      "before you run it.</div>";
+  }
+  const order = [], meta = new Map();
+  for (const rec of map.values()) {
+    for (const r of rec.results || []) {
+      if (!meta.has(r.test_id)) { meta.set(r.test_id, r); order.push(r.test_id); }
+    }
+  }
+  order.sort();
+  const gateways = GATEWAY_ORDER.filter((g) => map.has(g));
+  let html = "<table><thead><tr><th>Test</th>";
+  for (const g of gateways) {
+    const rec = map.get(g);
+    html += '<th title="' + esc(rec.gateway.image) + '">' + esc(rec.gateway.name) + "</th>";
+  }
+  html += "</tr></thead><tbody>";
+  for (const id of order) {
+    const r = meta.get(id);
+    html += '<tr><td class="gw">' + esc(id) + " " + esc(r.test_name || "") +
+      "<small>" + esc(r.group || "") + "</small></td>";
+    for (const g of gateways) {
+      const rec = map.get(g);
+      html += "<td>" + pilotCell((rec.results || []).find((x) => x.test_id === id)) + "</td>";
+    }
+    html += "</tr>";
+  }
+  html += "</tbody></table>";
+  const executed = order.reduce((n, id) => n + (Array.from(map.values()).some((rec) =>
+    (rec.results || []).some((x) => x.test_id === id && (x.result === "pass" || x.result === "fail")) ) ? 1 : 0), 0);
+  html += '<p class="sub" style="margin-top:12px">' + executed + " of " + order.length +
+    " tests have been executed on at least one gateway. <span class=\"badge b-skip\">N/A</span> means " +
+    "the gateway has no such mechanism (no token chain, no revocation store, no per-caller identity): " +
+    "that is a finding about the gateway, not a pass. <span class=\"badge b-notrun\">not run</span> " +
+    "means the test did not execute; hover for the reason. Neither enters the score.</p>";
+  return html;
 }
 
 function renderDetail(data) {
@@ -235,6 +300,7 @@ function renderMeta(data) {
   }
   renderMeta(data);
   document.getElementById("matrix").innerHTML = renderMatrix(data);
+  document.getElementById("pilot").innerHTML = renderPilot(data);
   const detail = renderDetail(data);
   document.getElementById("detail").innerHTML = detail;
   if (!detail) {

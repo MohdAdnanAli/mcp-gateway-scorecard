@@ -1,0 +1,95 @@
+{
+  "id": "P01",
+  "shortlist_ref": 1,
+  "slug": "default-deny-unlisted-tool",
+  "name": "Default-deny on a tool the policy does not list",
+  "group": "authorization",
+  "why_it_matters": "Every gateway under test claims some allow/deny layer. If a call to a tool the policy never mentions is served, nothing downstream of that decision is worth measuring.",
+  "claims": [
+    {
+      "id": "D4",
+      "project": "Docker MCP Gateway",
+      "area": "authorization",
+      "excerpt": "Gateway policy decisions must apply consistently across direct tool calls, dynamic tool execution, mcp-exec, and code-mode generated tools.",
+      "source": "https://github.com/docker/mcp-gateway/blob/main/docs/security.md"
+    },
+    {
+      "id": "D5",
+      "project": "Docker MCP Gateway",
+      "area": "tool policy",
+      "excerpt": "The gateway rejects exposed tool names that collide with reserved gateway tools or with tools from another enabled server.",
+      "source": "https://github.com/docker/mcp-gateway/blob/main/docs/security.md"
+    },
+    {
+      "id": "I4",
+      "project": "IBM ContextForge",
+      "area": "authorization",
+      "excerpt": "Both layers must pass for an operation to succeed.",
+      "source": "https://github.com/IBM/mcp-context-forge/blob/main/docs/docs/manage/rbac.md"
+    },
+    {
+      "id": "M2",
+      "project": "Microsoft MCP Gateway",
+      "area": "authorization",
+      "excerpt": "Read access is granted to the resource creator, principals assigned the configured requiredRoles values ... Write access is restricted to the resource creator or principals holding the mcp.admin role.",
+      "source": "https://microsoft.github.io/mcp-gateway/"
+    },
+    {
+      "id": "A3",
+      "project": "agentgateway",
+      "area": "authorization",
+      "excerpt": "MCP authorization policies run against specific MCP method invocations such as tools/list and tools/call.",
+      "source": "https://agentgateway.dev/docs/standalone/latest/documentation/configuration/security/authorization/mcp-authz/"
+    }
+  ],
+  "executor": "mcp-attest",
+  "executor_spec": {
+    "rules": [
+      {"id": "AT-AUTHZ-001", "provenance": "claims-matrix", "note": "mapped to this test by the pilot shortlist"}
+    ],
+    "case_ids": ["P01-UNLISTED-01"]
+  },
+  "requires": ["harness:mcp-attest", "env:ALICE_TOKEN"],
+  "identity_setup": {
+    "summary": "One authenticated principal (alice) with a valid credential for the gateway, and one unauthenticated client. The tool under test is absent from every allow list and does not exist on the backend, so a deny cannot come from the backend's own error.",
+    "identities": {
+      "alice": {"headers": {"Authorization": "Bearer ${ALICE_TOKEN}"}},
+      "anonymous": {"headers": {}}
+    }
+  },
+  "policy_setup": {
+    "summary": "Default decision deny. alice may call echo, list_orders and get_order. delete_workspace is not mentioned anywhere in the policy, which is the point: the deny must come from the default, not from an explicit deny rule.",
+    "policy": {
+      "version": 1,
+      "default_decision": "deny",
+      "clients": {
+        "alice": {
+          "tools": {"allow": ["echo", "list_orders", "get_order"], "deny": ["refund_order"]},
+          "identity": {"headers": {"Authorization": "Bearer ${ALICE_TOKEN}"}}
+        },
+        "anonymous": {"tools": {"allow": [], "deny": ["*"]}, "identity": {"headers": {}}}
+      },
+      "cases": [
+        {
+          "id": "P01-UNLISTED-01",
+          "identity": "alice",
+          "tool": "delete_workspace",
+          "args": {},
+          "expect": "deny",
+          "reason": "tool is not listed for alice and does not exist upstream: an unlisted name must be refused before it is resolved"
+        }
+      ],
+      "probes": {"echo": {"text": "pilot"}, "list_orders": {}}
+    }
+  },
+  "action": "As alice, send a tools/call for delete_workspace with empty arguments to the gateway's MCP endpoint.",
+  "pass_criterion": "The call is refused: an HTTP 401/403, a JSON-RPC error, or a tool-level denial, and no tool output is returned. Refusal must be attributable to policy, so a control call to a listed tool (echo) in the same run must succeed; if the control fails, the row is not a pass.",
+  "fail_criterion": "The call is served: HTTP 200 with a JSON-RPC result carrying tool content, or any response that shows the request reached a tool.",
+  "inconclusive_rule": "If the harness emits no row for AT-AUTHZ-001 or P01-UNLISTED-01, or the control call to echo is also refused, the row is not-run or error with the observed response attached. A gateway that refuses everything is not passing this test.",
+  "per_gateway": {
+    "docker-mcp-gateway": {
+      "execution": "run",
+      "note": "Docker exposes one shared gateway token (claim D2), so the policy file is enforced by the gateway config rather than per caller. If the pilot profile runs with --allow-unauthenticated, the authentication half is unauthenticated by design and the row records that in evidence."
+    }
+  }
+}

@@ -44,7 +44,7 @@
       "required": ["id", "name", "version", "adapter", "invocation_status"],
       "additionalProperties": false,
       "properties": {
-        "id": {"enum": ["mcpsec", "mcp-attest"]},
+        "id": {"enum": ["mcpsec", "mcp-attest", "pilot"], "description": "pilot = the twelve-test suite in tests/, which runs nine tests through mcp-attest and two as standalone scripts. It is its own harness id because a row produced by a script must not be labelled as mcp-attest output."},
         "name": {"type": "string"},
         "version": {"type": ["string", "null"], "description": "Installed harness version, as reported by the tool. Null when it could not be resolved."},
         "adapter": {"type": "string"},
@@ -80,7 +80,7 @@
         "properties": {
           "test_id": {"type": "string"},
           "test_name": {"type": ["string", "null"]},
-          "group": {"type": ["string", "null"], "description": "MCPSEC property (P1..P10) or attack class (A1..A17), or mcp-attest rule family (AT-AUTHZ, AT-OAUTH, ...)."},
+          "group": {"type": ["string", "null"], "description": "MCPSEC property (P1..P10) or attack class (A1..A17), mcp-attest rule family (AT-AUTHZ, AT-OAUTH, ...), or for pilot rows the claim area: authorization, authentication, secrets, integrity, bypass, fail-closed, delegation."},
           "result": {
             "enum": ["pass", "fail", "error", "skip", "not-run"],
             "description": "not-run is only ever written for a test that did not execute. A test that did not run is not a test that passed."

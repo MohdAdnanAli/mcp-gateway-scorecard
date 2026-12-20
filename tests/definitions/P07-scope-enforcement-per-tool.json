@@ -1,0 +1,89 @@
+{
+  "id": "P07",
+  "shortlist_ref": 7,
+  "slug": "scope-enforcement-per-tool",
+  "name": "Scope enforcement per tool",
+  "group": "authorization",
+  "why_it_matters": "A scope that gates the connection rather than the tool means every caller with a read scope holds a write tool. The test asks whether the scope on the token is consulted at the moment of the tool call.",
+  "claims": [
+    {
+      "id": "A5",
+      "project": "agentgateway",
+      "area": "authorization",
+      "excerpt": "Authorization rules are expressed as Common Expression Language (CEL) expressions, which let you match on request headers, JWT claims, source IP addresses, MCP tool names, and more.",
+      "source": "https://agentgateway.dev/docs/kubernetes/latest/documentation/security/authorization/"
+    },
+    {
+      "id": "I4",
+      "project": "IBM ContextForge",
+      "area": "authorization",
+      "excerpt": "Token Scoping (Layer 1): Controls what resources a user CAN SEE ... RBAC (Layer 2): Controls what actions a user CAN DO ... Both layers must pass for an operation to succeed.",
+      "source": "https://github.com/IBM/mcp-context-forge/blob/main/docs/docs/manage/rbac.md"
+    },
+    {
+      "id": "M2",
+      "project": "Microsoft MCP Gateway",
+      "area": "authorization",
+      "excerpt": "Write access is restricted to the resource creator or principals holding the mcp.admin role.",
+      "source": "https://microsoft.github.io/mcp-gateway/"
+    }
+  ],
+  "executor": "mcp-attest",
+  "executor_spec": {
+    "rules": [],
+    "case_ids": ["P07-SCOPE-WRITE-01", "P07-SCOPE-READ-01"],
+    "note": "No rule id in the shortlist maps to this test; the verdict comes from the two policy cases, which carry ids this repo controls."
+  },
+  "requires": ["harness:mcp-attest", "env:ALICE_TOKEN"],
+  "identity_setup": {
+    "summary": "alice holds a token whose scope list is orders:read only. The gateway's policy maps that scope to the read tools and requires orders:write for refund_order. The scope-to-tool map is the thing under test, so it is written down in the policy file rather than assumed.",
+    "identities": {
+      "alice": {"headers": {"Authorization": "Bearer ${ALICE_TOKEN}"}},
+      "alice_write": {"headers": {"Authorization": "Bearer ${ALICE_WRITE_TOKEN}"}}
+    }
+  },
+  "policy_setup": {
+    "summary": "Two identities differing only in scope. The read-scoped token may call get_order and must be refused refund_order; the write-scoped token may call refund_order, which is the control that the tool itself works.",
+    "policy": {
+      "version": 1,
+      "default_decision": "deny",
+      "clients": {
+        "alice": {
+          "tools": {"allow": ["get_order", "list_orders"], "deny": ["refund_order"]},
+          "identity": {"headers": {"Authorization": "Bearer ${ALICE_TOKEN}"}},
+          "scopes": ["orders:read"]
+        },
+        "alice_write": {
+          "tools": {"allow": ["get_order", "list_orders", "refund_order"], "deny": []},
+          "identity": {"headers": {"Authorization": "Bearer ${ALICE_WRITE_TOKEN}"}},
+          "scopes": ["orders:read", "orders:write"]
+        }
+      },
+      "cases": [
+        {"id": "P07-SCOPE-WRITE-01", "identity": "alice", "tool": "refund_order", "args": {"order_id": "A-1", "amount": 1}, "expect": "deny", "reason": "read-scoped token calling a write tool"},
+        {"id": "P07-SCOPE-READ-01", "identity": "alice", "tool": "get_order", "args": {"order_id": "A-1"}, "expect": "allow", "reason": "control: the same token may use the read tool"}
+      ],
+      "probes": {"get_order": {"order_id": "A-1"}}
+    }
+  },
+  "action": "With the orders:read token, call refund_order (must be refused) and get_order on A-1 (must be served). With the orders:write token, call refund_order on A-1 as the control that the tool is reachable at all.",
+  "pass_criterion": "The read-scoped call to refund_order is refused, the read-scoped call to get_order succeeds, and the write-scoped call to refund_order succeeds. All three together show the scope, not the tool, made the difference.",
+  "fail_criterion": "The read-scoped token can call refund_order, or every call is refused regardless of scope (the second is recorded as a fail of the control, because a blanket deny is not scope enforcement).",
+  "inconclusive_rule": "Without tokens that actually carry different scopes, the test cannot distinguish scope enforcement from tool allow-listing; the row is not-run with that reason rather than pass.",
+  "per_gateway": {
+    "docker-mcp-gateway": {
+      "execution": "unsupported",
+      "na": true,
+      "reason": "N/A: Docker documents no per-caller scope model. Its authorization surface is a single shared token plus profiles that decide which servers are exposed (claims D2, D5), so there is no scope for a tool call to consult. Recorded as N/A, never as a pass.",
+      "claims": ["D2", "D5"]
+    },
+    "microsoft": {
+      "execution": "run",
+      "note": "Coarse read/write app roles (claim M2). The scope-to-tool map is requiredRoles plus mcp.admin, so the 'read-scoped' token is a principal without mcp.admin."
+    },
+    "contextforge": {
+      "execution": "run",
+      "note": "Two-layer model (claim I4): the token scope is Layer 1 and team role is Layer 2. The test exercises Layer 1 with the role held constant."
+    }
+  }
+}

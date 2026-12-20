@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/adnan/mcp-gateway-scorecard/tests/schema/test-definition.schema.json",
+  "title": "Pilot test definition",
+  "description": "One file per test in tests/definitions/. A definition says what is being claimed, who is acting, what the action is, and what separates pass from fail. The runner executes it; it does not add expectations of its own.",
+  "type": "object",
+  "required": ["id", "shortlist_ref", "slug", "name", "group", "why_it_matters", "claims", "executor", "executor_spec", "requires", "identity_setup", "policy_setup", "action", "pass_criterion", "fail_criterion", "inconclusive_rule"],
+  "additionalProperties": false,
+  "properties": {
+    "id": {"type": "string", "description": "Stable test id, P01..P12. This is the test_id in every result row."},
+    "shortlist_ref": {"type": "integer", "description": "Row number in the claims matrix, section 4 (pilot shortlist)."},
+    "slug": {"type": "string"},
+    "name": {"type": "string", "description": "Human name, shown on the scorecard."},
+    "group": {"enum": ["authorization", "authentication", "secrets", "integrity", "bypass", "fail-closed", "delegation"]},
+    "why_it_matters": {"type": "string"},
+    "claims": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "project", "source"],
+        "additionalProperties": false,
+        "properties": {
+          "id": {"type": "string", "description": "Claim id from the claims matrix (D4, I7, M2, A4, ...)."},
+          "project": {"type": "string"},
+          "area": {"type": "string"},
+          "excerpt": {"type": "string", "description": "Short verbatim excerpt of the claim under test."},
+          "source": {"type": "string", "description": "Page the claim was read from."}
+        }
+      }
+    },
+    "executor": {"enum": ["mcp-attest", "script", "none"], "description": "none means no executor exists yet: the row is always not-run with the reason."},
+    "executor_spec": {"type": "object", "additionalProperties": true},
+    "requires": {
+      "type": "array",
+      "items": {"type": "string"},
+      "description": "Capability tokens checked before execution: harness:<id>, env:<VAR>, script:<name>, docker."
+    },
+    "identity_setup": {"type": "object", "additionalProperties": true},
+    "policy_setup": {"type": "object", "additionalProperties": true},
+    "action": {"type": "string", "description": "Exactly what the runner does, in order."},
+    "pass_criterion": {"type": "string"},
+    "fail_criterion": {"type": "string"},
+    "inconclusive_rule": {"type": "string", "description": "What happens when the test cannot be decided. Must never resolve to pass."},
+    "na_rule": {"type": "string"},
+    "needs_to_become_executable": {"type": "array", "items": {"type": "string"}},
+    "per_gateway": {
+      "type": "object",
+      "description": "Per-gateway overrides. na=true means the gateway has no such mechanism (recorded as skip, never pass); execution=unsupported without na means the test applies but has no executor here.",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {
+          "execution": {"enum": ["run", "unsupported"]},
+          "na": {"type": "boolean"},
+          "reason": {"type": "string"},
+          "note": {"type": "string"},
+          "requires": {"type": "array", "items": {"type": "string"}},
+          "claims": {"type": "array", "items": {"type": "string"}},
+          "policy_overrides": {"type": "object"},
+          "token_chain": {
+            "type": "object",
+            "additionalProperties": true,
+            "properties": {
+              "support": {"enum": ["none", "partial", "documented"]},
+              "reason": {"type": "string"},
+              "evidence": {"type": "string"}
+            }
+          }
+        }
+      }
+    }
+  }
+}

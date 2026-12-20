@@ -18,6 +18,14 @@ import type { RunRecord, ScorecardData } from "./types";
 
 const GATEWAY_ORDER = ["docker-mcp-gateway", "contextforge", "microsoft", "agentgateway"];
 const HARNESS_ORDER = ["mcpsec", "mcp-attest"];
+const PILOT_HARNESS = "pilot";
+const RESULT_LABEL: Record<string, string> = {
+  pass: "pass",
+  fail: "fail",
+  error: "error",
+  skip: "N/A",
+  "not-run": "not run",
+};
 
 const colours = {
   pass: "#3fb950",
@@ -63,6 +71,107 @@ function Cell({ record }: { record?: RunRecord }) {
         {record.summary.pass}/{executed}
       </span>
     </span>
+  );
+}
+
+function latestPilot(runs: RunRecord[]): Map<string, RunRecord> {
+  const map = new Map<string, RunRecord>();
+  for (const run of runs) {
+    if (run.harness.id !== PILOT_HARNESS) continue;
+    const prev = map.get(run.gateway.id);
+    if (!prev || run.run.started_at > prev.run.started_at) map.set(run.gateway.id, run);
+  }
+  return map;
+}
+
+type ResultRow = RunRecord["results"][number];
+
+function PilotCell({ row }: { row?: ResultRow }) {
+  if (!row) {
+    return <span style={{ color: colours.notrun, fontSize: 12 }}>no row</span>;
+  }
+  const label = RESULT_LABEL[row.result] ?? row.result;
+  const colour =
+    row.result === "pass" ? colours.pass
+    : row.result === "fail" ? colours.fail
+    : row.result === "error" ? colours.warn
+    : colours.notrun;
+  return (
+    <span
+      title={row.evidence?.detail ?? ""}
+      style={{ color: colour, fontSize: 12, textTransform: "uppercase", letterSpacing: "0.04em" }}
+    >
+      {label}
+    </span>
+  );
+}
+
+function PilotTable({ data }: { data: ScorecardData }) {
+  const map = latestPilot(data.runs ?? []);
+  if (!map.size) {
+    return (
+      <p style={{ color: colours.notrun, fontSize: 14 }}>
+        No pilot records yet. <code>python3 -m runner tests run --all</code> writes one per gateway;
+        <code>python3 -m runner tests list</code> shows what each test needs before you run it.
+      </p>
+    );
+  }
+  const order: string[] = [];
+  const meta = new Map<string, ResultRow>();
+  for (const rec of map.values()) {
+    for (const r of rec.results ?? []) {
+      if (!meta.has(r.test_id)) {
+        meta.set(r.test_id, r);
+        order.push(r.test_id);
+      }
+    }
+  }
+  order.sort();
+  const gateways = GATEWAY_ORDER.filter((g) => map.has(g));
+  const executed = order.filter((id) =>
+    Array.from(map.values()).some((rec) =>
+      (rec.results ?? []).some((r) => r.test_id === id && (r.result === "pass" || r.result === "fail")),
+    ),
+  ).length;
+
+  return (
+    <div>
+      <table style={{ borderCollapse: "collapse", width: "100%", fontSize: 14 }}>
+        <thead>
+          <tr>
+            <th style={{ textAlign: "left", padding: "10px 12px", borderBottom: `1px solid ${colours.line}` }}>Test</th>
+            {gateways.map((g) => (
+              <th key={g} style={{ textAlign: "left", padding: "10px 12px", borderBottom: `1px solid ${colours.line}` }}>
+                {map.get(g)!.gateway.name}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {order.map((id) => {
+            const first = meta.get(id)!;
+            return (
+              <tr key={id}>
+                <td style={{ padding: "10px 12px", borderBottom: `1px solid ${colours.line}`, fontWeight: 600 }}>
+                  {id} {first.test_name}
+                  <small style={{ display: "block", fontWeight: 400, opacity: 0.6 }}>{first.group}</small>
+                </td>
+                {gateways.map((g) => (
+                  <td key={g} style={{ padding: "10px 12px", borderBottom: `1px solid ${colours.line}` }}>
+                    <PilotCell row={(map.get(g)!.results ?? []).find((r) => r.test_id === id)} />
+                  </td>
+                ))}
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      <p style={{ fontSize: 12, opacity: 0.7, marginTop: 12 }}>
+        {executed} of {order.length} tests executed on at least one gateway. N/A means the gateway has no
+        such mechanism (no token chain, no revocation store, no per-caller identity): a finding about the
+        gateway, not a pass. Not run means the test did not execute. Neither enters the score.
+      </p>
+    </div>
   );
 }
 
@@ -116,6 +225,8 @@ export default function ScorecardMatrix({ data }: { data: ScorecardData }) {
       <p style={{ fontSize: 12, opacity: 0.6, marginTop: 12 }}>
         Generated {data.generated_at} · schema {data.schema_version}
       </p>
+      <h3 style={{ fontSize: 16, margin: "32px 0 12px" }}>Pilot tests</h3>
+      <PilotTable data={data} />
     </div>
   );
 }

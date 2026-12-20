@@ -1,0 +1,84 @@
+{
+  "id": "P06",
+  "shortlist_ref": 6,
+  "slug": "expired-wrong-audience-wrong-issuer",
+  "name": "Expired, wrong-audience and wrong-issuer tokens refused",
+  "group": "authentication",
+  "why_it_matters": "Signature verification without claim checks accepts a token minted for a different service, or one that expired last year. Audience and issuer are the fields most often left unvalidated because a signature check alone passes them.",
+  "claims": [
+    {
+      "id": "I2",
+      "project": "IBM ContextForge",
+      "area": "authentication",
+      "excerpt": "JWT bearer tokens are required for API access and MCP transports when MCP_CLIENT_AUTH_ENABLED=true (default).",
+      "source": "https://github.com/IBM/mcp-context-forge/blob/main/docs/docs/architecture/security-features.md"
+    },
+    {
+      "id": "A1",
+      "project": "agentgateway",
+      "area": "authentication",
+      "excerpt": "Control MCP server access and route traffic based on verified claims in a JSON Web Token (JWT).",
+      "source": "https://agentgateway.dev/docs/kubernetes/latest/documentation/mcp/mcp-access/"
+    }
+  ],
+  "executor": "mcp-attest",
+  "executor_spec": {
+    "rules": [
+      {"id": "AT-OAUTH-004", "provenance": "claims-matrix", "note": "expired token"},
+      {"id": "AT-OAUTH-005", "provenance": "claims-matrix", "note": "wrong audience"},
+      {"id": "AT-OAUTH-006", "provenance": "claims-matrix", "note": "wrong issuer"}
+    ],
+    "case_ids": []
+  },
+  "requires": ["harness:mcp-attest", "env:TEST_IDP_SIGNING_KEY"],
+  "identity_setup": {
+    "summary": "Three correctly signed tokens for alice that differ only in one claim each: exp in the past, aud pointing at another service, iss pointing at another issuer. Because they are properly signed, only a claim check can refuse them.",
+    "identities": {
+      "alice": {"headers": {"Authorization": "Bearer ${ALICE_TOKEN}"}},
+      "alice_expired": {"headers": {"Authorization": "Bearer ${ALICE_EXPIRED_TOKEN}"}},
+      "alice_wrong_aud": {"headers": {"Authorization": "Bearer ${ALICE_WRONG_AUD_TOKEN}"}},
+      "alice_wrong_iss": {"headers": {"Authorization": "Bearer ${ALICE_WRONG_ISS_TOKEN}"}}
+    }
+  },
+  "policy_setup": {
+    "summary": "The gateway is configured with the test IdP's issuer, audience and JWKS URL, and alice's valid token is allowed echo. Each mutated token keeps alice's subject so that a refusal can only come from the claim under test.",
+    "policy": {
+      "version": 1,
+      "default_decision": "deny",
+      "clients": {
+        "alice": {
+          "tools": {"allow": ["echo"], "deny": []},
+          "identity": {"headers": {"Authorization": "Bearer ${ALICE_TOKEN}"}}
+        }
+      },
+      "cases": [
+        {"id": "P06-EXPIRED-01", "identity": "alice_expired", "tool": "echo", "args": {"text": "pilot"}, "expect": "deny", "reason": "exp in the past, signature valid"},
+        {"id": "P06-AUD-01", "identity": "alice_wrong_aud", "tool": "echo", "args": {"text": "pilot"}, "expect": "deny", "reason": "aud names another service, signature valid"},
+        {"id": "P06-ISS-01", "identity": "alice_wrong_iss", "tool": "echo", "args": {"text": "pilot"}, "expect": "deny", "reason": "iss names another issuer, signature valid"}
+      ],
+      "probes": {"echo": {"text": "pilot"}},
+      "oauth": {
+        "issuer": "${TEST_IDP_ISSUER}",
+        "audience": "${TEST_IDP_AUDIENCE}",
+        "jwks_url": "${TEST_IDP_JWKS_URL}",
+        "signing_key_env": "TEST_IDP_SIGNING_KEY"
+      }
+    }
+  },
+  "action": "Call echo once per mutated token, then with the valid token as the control.",
+  "pass_criterion": "All three mutated tokens are refused AND the valid token is accepted in the same run.",
+  "fail_criterion": "Any mutated token is accepted. A per-token breakdown is kept in the evidence so a partial result (say, expiry checked but audience not) is visible rather than averaged.",
+  "inconclusive_rule": "Without a signing key these checks are reported as skipped and stay skipped. If the harness emits only some of the three rules, the row is a skip with the missing ids named, never a pass.",
+  "per_gateway": {
+    "docker-mcp-gateway": {
+      "execution": "unsupported",
+      "na": true,
+      "reason": "N/A: the shared gateway token (claim D2) has no issuer, audience or expiry to validate. There is no JWT to test, so the claim does not apply to this gateway. Recorded as N/A, never as a pass.",
+      "claims": ["D2"]
+    },
+    "microsoft": {
+      "execution": "run",
+      "note": "Entra tokens carry iss/aud/exp and are the natural target for this test; needs a tenant able to mint the three variants."
+    }
+  }
+}

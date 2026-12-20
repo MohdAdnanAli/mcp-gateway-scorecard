@@ -48,6 +48,10 @@ Specifically:
 | mcp-attest adapter | Flags from the upstream README; never executed. Gated off. | See `runner/adapters/mcp_attest.py` TODO |
 | Per-gateway MCP paths | `/mcp` and `/sse` taken from docs; marked TODO in `runner/gateways.py` | Confirm against each pinned version |
 | Microsoft MCP Gateway | Kubernetes-native; the Compose profile is expected to fail readiness | A kind cluster, or accept the row as `not-run` |
+| Pilot tests (12) | Written and wired; **never executed**. `tests list` prints what each needs. | A Docker host, mcp-attest, per-gateway identity tokens, a test IdP |
+| P08 fail-closed script | Exercised against stub gateways for every verdict path; never against a real gateway | A gateway plus a breakable dependency |
+| P11 encoded bypass | No executor exists (MCPSEC-only in the shortlist) | A shim or a script, neither written |
+| P12 delegation monotonicity | Script exercised; N/A for three of four gateways by design | A gateway with a token-chain story |
 | GitHub Actions workflow | YAML validates; never executed on GitHub | A push to a repo with Pages enabled |
 | Action pins | Major tags (`@v4`, `@v5`), not commit SHAs | Pin by SHA if you need supply-chain guarantees |
 
@@ -71,16 +75,18 @@ page rather than hidden in a wrapper.
 
 ```
 compose.yaml                     four gateways, one profile each
-reproduce.sh                     the one command
+reproduce.sh                     the one command (--pilot runs the test suite)
 runner/
-  cli.py                         run | list | index | validate | scorecard
+  cli.py                         run | list | index | validate | scorecard | tests
   gateways.py                    registry: image, port, MCP path, probe
   adapters/mcpsec.py             MCPSEC adapter (documented-unverified)
   adapters/mcp_attest.py         mcp-attest adapter (documented-unverified)
+  tests.py                       executes the twelve pilot definitions
   record.py                      record building, writing, indexing
   schema.py                      small JSON Schema subset validator
   scorecard_build.py             inlines results into one HTML file
 schema/results.schema.json       the record contract
+tests/                           the twelve pilot tests: definitions, schema, scripts
 results/                         empty except one not-run example row
 scorecard/index.html             standalone page (fetches results/index.json)
 scorecard/ScorecardMatrix.tsx    drop-in component for Next.js
@@ -110,6 +116,40 @@ One file per (gateway, harness, run), validated against
 
 Raw harness stdout/stderr is kept under `results/raw/<run-id>/` and referenced
 from each row's evidence.
+
+## The twelve pilot tests
+
+The harness matrix answers "how did this harness do". It does not answer "does this
+gateway enforce the specific thing it claims". `tests/` holds twelve definitions, one
+per row of the claims matrix pilot shortlist, each naming the claim, the identities,
+the policy, the action and the two criteria:
+
+```bash
+python3 -m runner tests list                  # what each test needs, per gateway
+python3 -m runner tests run --gateway agentgateway
+./reproduce.sh --pilot
+```
+
+Nine run through mcp-attest, with the definition's policy written out per test.
+P08 (fail-closed) and P12 (delegation monotonicity) are standalone scripts, because
+one has to break a dependency and the other needs two tokens with a stated
+relationship. P11 has no executor: the shortlist maps it to MCPSEC only, and MCPSEC
+cannot drive these gateways as shipped.
+
+Pilot rows use `harness.id = "pilot"` rather than borrowing `mcp-attest`, because a
+row produced by a script must not be labelled as harness output. Everything else
+about the record is unchanged: same schema, same result vocabulary, same summary
+maths.
+
+Two results are deliberately distinct:
+
+- **N/A** (`skip`) means the gateway has no such mechanism. Docker has no per-caller
+  identity, no JWT claims and no revocation store, so P02, P06, P07, P08 and P12 are
+  N/A there. That is a finding about the gateway, not a pass for it.
+- **not-run** means the test did not execute, and the row says what was missing.
+
+A skip never enters the score. See `tests/README.md` for the per-test environment
+variables and the break-command candidates for P08.
 
 ## How the score is computed, and what it does not mean
 

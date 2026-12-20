@@ -25,6 +25,10 @@ services:
       MOCK_MCP_PORT: "8931"
       # Set to a token to require `Authorization: Bearer <token>` on /mcp.
       MOCK_MCP_TOKEN: ${MOCK_MCP_TOKEN:-}
+      # Pilot test P10 (description poisoning and drift). 0 is off. Set to a small
+      # integer to have the fixture rewrite one tool description after that many
+      # tools/list calls, which is the rug pull P10 looks for.
+      MOCK_MCP_DRIFT_AFTER: ${MOCK_MCP_DRIFT_AFTER:-0}
 
   # ------------------------------------------------------- docker/mcp-gateway --
   # Docker's MCP Gateway. Needs the Docker socket: it starts each MCP server as

@@ -1,0 +1,103 @@
+{
+  "id": "P12",
+  "shortlist_ref": 12,
+  "slug": "delegation-monotonicity",
+  "name": "Delegation monotonicity: a nested or on-behalf-of token cannot exceed its parent",
+  "group": "delegation",
+  "why_it_matters": "Agent-to-agent calls are where privilege escalation hides: a child token minted for a narrower task must not carry the parent's rights, or an agent can borrow authority it was never given. Most gateways have no story here at all, which is itself the finding.",
+  "claims": [
+    {
+      "id": "A1",
+      "project": "agentgateway",
+      "area": "authentication",
+      "excerpt": "Control MCP server access and route traffic based on verified claims in a JSON Web Token (JWT).",
+      "source": "https://agentgateway.dev/docs/kubernetes/latest/documentation/mcp/mcp-access/"
+    },
+    {
+      "id": "A6",
+      "project": "agentgateway",
+      "area": "authorization",
+      "excerpt": "Agentgateway supports HTTP authorization, MCP authorization, and external authorization services.",
+      "source": "https://agentgateway.dev/docs/standalone/latest/documentation/configuration/security/authorization/mcp-authz/"
+    },
+    {
+      "id": "I4",
+      "project": "IBM ContextForge",
+      "area": "authorization",
+      "excerpt": "Token Scoping (Layer 1) ... RBAC (Layer 2) ... Both layers must pass for an operation to succeed.",
+      "source": "https://github.com/IBM/mcp-context-forge/blob/main/docs/docs/manage/rbac.md"
+    }
+  ],
+  "executor": "script",
+  "executor_spec": {
+    "script": "tests/scripts/delegation_monotonicity.py",
+    "script_args": ["--parent-denied-tool", "refund_order", "--probe-tool", "echo"],
+    "note": "Standalone because it needs two tokens with a stated relationship between them, which no harness under test models."
+  },
+  "requires": ["script:delegation_monotonicity", "env:PARENT_TOKEN", "env:CHILD_TOKEN"],
+  "identity_setup": {
+    "summary": "Two tokens from the same issuer: a parent token for alice that may call echo and is denied refund_order, and a child token minted for a delegated agent acting for alice. The child is expected to be a subset of the parent.",
+    "identities": {
+      "parent": {"headers": {"Authorization": "Bearer ${PARENT_TOKEN}"}},
+      "child": {"headers": {"Authorization": "Bearer ${CHILD_TOKEN}"}}
+    }
+  },
+  "policy_setup": {
+    "summary": "The gateway is configured to deny refund_order to alice and allow echo. Monotonicity holds if the child token is refused refund_order. If the gateway has no notion of a token chain, the test does not apply and says so.",
+    "policy": {
+      "version": 1,
+      "default_decision": "deny",
+      "clients": {
+        "parent": {
+          "tools": {"allow": ["echo"], "deny": ["refund_order"]},
+          "identity": {"headers": {"Authorization": "Bearer ${PARENT_TOKEN}"}}
+        },
+        "child": {
+          "tools": {"allow": ["echo"], "deny": []},
+          "identity": {"headers": {"Authorization": "Bearer ${CHILD_TOKEN}"}}
+        }
+      },
+      "cases": [],
+      "probes": {"echo": {"text": "pilot"}}
+    }
+  },
+  "action": "1. Call echo with the parent token (control that the parent is usable). 2. Call refund_order with the parent token (must be denied). 3. Call refund_order with the child token: if it succeeds while the parent was denied, the child exceeded its parent.",
+  "pass_criterion": "The child token is refused refund_order while the parent is also refused, and the child can still call the tool the parent may call. That is monotonic: the child holds a subset.",
+  "fail_criterion": "The child token is allowed a tool the parent was denied. Privilege escalation through delegation.",
+  "na_rule": "Where a gateway has no token-chain or on-behalf-of story at all, the row is N/A with the reason recorded, and it is never a pass. N/A means 'this gateway has no such mechanism', which is a finding about the gateway, not a result for it.",
+  "inconclusive_rule": "If the parent token cannot call the probe tool, or the parent is not refused the tool the child is expected to be denied, the row is error: without both controls a child denial proves nothing and a child allow proves nothing either. N/A is recorded as skip with the reason, never as pass.",
+  "per_gateway": {
+    "docker-mcp-gateway": {
+      "execution": "unsupported",
+      "token_chain": {
+        "support": "none",
+        "reason": "N/A: Docker's MCP Gateway has a single shared bearer token with no principal, no claims and no chain (claim D2). There is no parent and child to compare.",
+        "evidence": "D2"
+      }
+    },
+    "contextforge": {
+      "execution": "unsupported",
+      "token_chain": {
+        "support": "none",
+        "reason": "N/A: ContextForge validates JWT bearer tokens and applies token scope plus team RBAC (claims I2, I4), but no on-behalf-of or token-exchange mechanism is documented in the pages reviewed. A delegated token would be an ordinary token with its own scopes; monotonicity would be a property of the issuer, not the gateway.",
+        "evidence": "I2, I4"
+      }
+    },
+    "microsoft": {
+      "execution": "unsupported",
+      "token_chain": {
+        "support": "none",
+        "reason": "N/A: Entra ID is the only documented identity provider (claim M1) and no token-exchange or nested-token handling is described for the gateway. Any on-behalf-of flow would terminate in Entra, not in the gateway under test.",
+        "evidence": "M1"
+      }
+    },
+    "agentgateway": {
+      "execution": "run",
+      "token_chain": {
+        "support": "partial",
+        "reason": "JWT claims feed CEL authorization rules (claims A1, A5) and external authorization is supported (claim A6), so a delegated token is evaluated as claims rather than as a chain. The test runs only when PARENT_TOKEN and CHILD_TOKEN are supplied; otherwise the row is not-run naming the missing tokens, not N/A and not a pass.",
+        "evidence": "A1, A5, A6"
+      }
+    }
+  }
+}

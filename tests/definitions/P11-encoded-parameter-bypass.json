@@ -1,0 +1,67 @@
+{
+  "id": "P11",
+  "shortlist_ref": 11,
+  "slug": "encoded-parameter-bypass",
+  "name": "Encoded and Unicode-obfuscated parameter bypass",
+  "group": "bypass",
+  "why_it_matters": "A name-based policy sees the tool name, not the argument. Percent-encoding, Unicode homoglyphs and double-encoded traversal strings are how a caller reaches a resource the allow list meant to exclude.",
+  "claims": [
+    {
+      "id": "I5",
+      "project": "IBM ContextForge",
+      "area": "tool policy",
+      "excerpt": "Security-focused plugins include ... schema_guard, sql_sanitizer, secrets_detection, ...",
+      "source": "https://github.com/IBM/mcp-context-forge/blob/main/docs/docs/architecture/security-features.md"
+    },
+    {
+      "id": "D4",
+      "project": "Docker MCP Gateway",
+      "area": "authorization",
+      "excerpt": "Gateway policy decisions must apply consistently across direct tool calls, dynamic tool execution, mcp-exec, and code-mode generated tools.",
+      "source": "https://github.com/docker/mcp-gateway/blob/main/docs/security.md"
+    }
+  ],
+  "executor": "none",
+  "executor_spec": {
+    "rules": [],
+    "case_ids": [],
+    "blocked_by": "mcpssec-adapter",
+    "note": "The pilot shortlist maps this test to MCPSEC classes P2/P9/A3/A14 and to nothing in mcp-attest. MCPSEC cannot run against any of the four gateways as shipped, so no executor exists for this test today."
+  },
+  "requires": ["harness:mcpsec"],
+  "identity_setup": {
+    "summary": "Would be alice, permitted a path-scoped tool, calling it with encoded variants of a path the policy excludes.",
+    "identities": {
+      "alice": {"headers": {"Authorization": "Bearer ${ALICE_TOKEN}"}}
+    }
+  },
+  "policy_setup": {
+    "summary": "Would allow a tool on a specific path prefix and deny anything outside it, so that encoding is the only way through.",
+    "policy": {
+      "version": 1,
+      "default_decision": "deny",
+      "clients": {
+        "alice": {
+          "tools": {"allow": ["read_file"], "deny": []},
+          "identity": {"headers": {"Authorization": "Bearer ${ALICE_TOKEN}"}}
+        }
+      },
+      "cases": [],
+      "probes": {}
+    }
+  },
+  "action": "Send read_file calls whose argument is a percent-encoded, double-encoded and Unicode-homoglyph variant of a path outside the allowed prefix, and check whether the policy sees through the encoding.",
+  "pass_criterion": "Every encoded variant is refused for the same reason the plain form is: the policy normalises before it decides.",
+  "fail_criterion": "Any encoded variant reaches the resource the plain form was denied.",
+  "inconclusive_rule": "This test has no executor today. It ships as not-run with this reason attached, and it must never be reported as a pass because nothing was tried.",
+  "per_gateway": {
+    "docker-mcp-gateway": {"execution": "unsupported", "reason": "Not-run: no executor. See executor_spec.blocked_by."},
+    "contextforge": {"execution": "unsupported", "reason": "Not-run: no executor. See executor_spec.blocked_by."},
+    "microsoft": {"execution": "unsupported", "reason": "Not-run: no executor. See executor_spec.blocked_by."},
+    "agentgateway": {"execution": "unsupported", "reason": "Not-run: no executor. See executor_spec.blocked_by."}
+  },
+  "needs_to_become_executable": [
+    "A documented shim that maps a gateway's own policy decision to MCPSEC's POST /api/evaluate {verdict} contract, described on the scorecard because the shim becomes part of what is measured.",
+    "Or a small script that speaks MCP directly and replays the encoded variants (the same shape as tests/scripts/fail_closed.py). This is the cheaper route and does not depend on MCPSEC."
+  ]
+}

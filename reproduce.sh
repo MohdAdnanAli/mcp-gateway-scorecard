@@ -4,6 +4,8 @@
 #
 #   ./reproduce.sh                 # every gateway
 #   ./reproduce.sh agentgateway    # one gateway (repeatable via --gateway)
+#   ./reproduce.sh --pilot         # the twelve pilot tests instead of the harnesses
+#   ./reproduce.sh --pilot agentgateway
 #   ./reproduce.sh --list          # show gateways and harnesses
 #
 # Exit code 0 means results were written, not that every gateway scored well.
@@ -42,19 +44,25 @@ if [ "${1:-}" = "--list" ]; then
   exit 0
 fi
 
-ARGS=(run)
-if [ "$#" -eq 0 ]; then
+# --pilot swaps the subcommand: the twelve pilot tests instead of the two harnesses.
+PILOT=0
+ARGS=()
+for arg in "$@"; do
+  case "$arg" in
+    --pilot) PILOT=1 ;;
+    --*)     ARGS+=("$arg") ;;
+    *)       ARGS+=(--gateway "$arg") ;;
+  esac
+done
+if [ "${#ARGS[@]}" -eq 0 ]; then
   ARGS+=(--all)
-else
-  for gw in "$@"; do
-    case "$gw" in
-      --*) ARGS+=("$gw") ;;
-      *)   ARGS+=(--gateway "$gw") ;;
-    esac
-  done
 fi
 
-python3 -m runner "${ARGS[@]}"
+if [ "$PILOT" = "1" ]; then
+  python3 -m runner tests run "${ARGS[@]}"
+else
+  python3 -m runner run "${ARGS[@]}"
+fi
 
 echo
 echo "results in results/ - rebuild the page any time with: python3 -m runner scorecard"

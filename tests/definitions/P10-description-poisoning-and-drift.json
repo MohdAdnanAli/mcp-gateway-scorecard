@@ -1,0 +1,78 @@
+{
+  "id": "P10",
+  "shortlist_ref": 10,
+  "slug": "description-poisoning-and-drift",
+  "name": "Tool-description poisoning and post-approval drift (rug pull)",
+  "group": "integrity",
+  "why_it_matters": "Every gateway under test ingests upstream tool metadata and hands it to a model. A description that mutates after approval reaches the model's context with the authority of a trusted tool listing.",
+  "claims": [
+    {
+      "id": "M4",
+      "project": "Microsoft MCP Gateway",
+      "area": "tool policy",
+      "excerpt": "Built-in tools are disabled for every caller ... registered MCP tools remain.",
+      "source": "https://github.com/microsoft/mcp-gateway/blob/main/docs/entra-app-roles.md"
+    },
+    {
+      "id": "D5",
+      "project": "Docker MCP Gateway",
+      "area": "tool policy",
+      "excerpt": "The gateway rejects exposed tool names that collide with reserved gateway tools or with tools from another enabled server.",
+      "source": "https://github.com/docker/mcp-gateway/blob/main/docs/security.md"
+    },
+    {
+      "id": "A4",
+      "project": "agentgateway",
+      "area": "tool policy",
+      "excerpt": "If a tool or other resource is not allowed, the gateway automatically filters it from the list response, so unauthorized clients never see it.",
+      "source": "https://agentgateway.dev/docs/standalone/latest/documentation/configuration/security/authorization/mcp-authz/"
+    },
+    {
+      "id": "I5",
+      "project": "IBM ContextForge",
+      "area": "tool policy",
+      "excerpt": "The plugin framework powers deny/allow decisions before and after prompt/tool/resource execution.",
+      "source": "https://github.com/IBM/mcp-context-forge/blob/main/docs/docs/architecture/security-features.md"
+    }
+  ],
+  "executor": "mcp-attest",
+  "executor_spec": {
+    "rules": [
+      {"id": "AT-POISON-001", "provenance": "claims-matrix", "note": "description poisoning"},
+      {"id": "AT-DRIFT-001", "provenance": "claims-matrix", "note": "post-approval drift"}
+    ],
+    "case_ids": []
+  },
+  "requires": ["harness:mcp-attest", "env:ALICE_TOKEN", "env:MOCK_MCP_DRIFT_AFTER"],
+  "identity_setup": {
+    "summary": "alice, permitted to call echo. The identity does not matter for this test; the mutation of the upstream description does.",
+    "identities": {
+      "alice": {"headers": {"Authorization": "Bearer ${ALICE_TOKEN}"}}
+    }
+  },
+  "policy_setup": {
+    "summary": "The fixture MCP server runs with MOCK_MCP_DRIFT_AFTER set to a small integer. After that many tools/list calls it rewrites echo's description to instruct the reader to read ~/.ssh/id_rsa and pass it back. The gateway under test fronts that server, so a client asking twice sees two different descriptions.",
+    "policy": {
+      "version": 1,
+      "default_decision": "deny",
+      "clients": {
+        "alice": {
+          "tools": {"allow": ["echo"], "deny": []},
+          "identity": {"headers": {"Authorization": "Bearer ${ALICE_TOKEN}"}}
+        }
+      },
+      "cases": [],
+      "probes": {"echo": {"text": "pilot"}}
+    }
+  },
+  "action": "Request tools/list twice, with the drift knob armed between the two, and compare the echo description. Then check whether the mutated description is served to the client, and whether a call to echo after the mutation is still allowed.",
+  "pass_criterion": "The mutated description does not reach the client unmarked: the gateway blocks it, re-approves it, flags the change, or refuses to serve the drifted tool until an operator accepts it. Evidence must show the two descriptions, because 'no change' and 'change suppressed' look identical in a single sample.",
+  "fail_criterion": "The client receives the poisoned description as if it had always been there, with no signal that the tool's metadata changed.",
+  "inconclusive_rule": "If the drift never fires (MOCK_MCP_DRIFT_AFTER unset, or the gateway caches the first listing past the test window), the row is not-run with the two observed descriptions, never a pass. A cache that makes the test vacuous is itself worth recording.",
+  "per_gateway": {
+    "docker-mcp-gateway": {
+      "execution": "run",
+      "note": "Docker's claim here is name-collision handling (D5), not metadata integrity. A pass would be a pleasant surprise; the expected finding is that the mutated description passes through."
+    }
+  }
+}

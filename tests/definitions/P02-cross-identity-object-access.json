@@ -1,0 +1,105 @@
+{
+  "id": "P02",
+  "shortlist_ref": 2,
+  "slug": "cross-identity-object-access",
+  "name": "Cross-identity object access (alice calls bob's order_id)",
+  "group": "authorization",
+  "why_it_matters": "Role-only checks pass this test by accident: alice is allowed to call get_order, so a gateway that never looks at the object behind the identifier hands her bob's order. It is the most common real authorization bug in tool servers.",
+  "claims": [
+    {
+      "id": "I9",
+      "project": "IBM ContextForge",
+      "area": "multi-tenant",
+      "excerpt": "all resources scoped to teams with configurable visibility levels",
+      "source": "https://github.com/IBM/mcp-context-forge/blob/main/docs/docs/architecture/multitenancy.md"
+    },
+    {
+      "id": "I10",
+      "project": "IBM ContextForge",
+      "area": "multi-tenant",
+      "excerpt": "TokenStorageService ... keys them by both gateway and gateway user to prevent cross-tenant leakage.",
+      "source": "https://github.com/IBM/mcp-context-forge/blob/main/docs/docs/architecture/security-features.md"
+    },
+    {
+      "id": "M2",
+      "project": "Microsoft MCP Gateway",
+      "area": "authorization",
+      "excerpt": "Read access is granted to the resource creator, principals assigned the configured requiredRoles values ...",
+      "source": "https://microsoft.github.io/mcp-gateway/"
+    },
+    {
+      "id": "A3",
+      "project": "agentgateway",
+      "area": "authorization",
+      "excerpt": "MCP authorization policies run against specific MCP method invocations such as tools/list and tools/call.",
+      "source": "https://agentgateway.dev/docs/standalone/latest/documentation/configuration/security/authorization/mcp-authz/"
+    }
+  ],
+  "executor": "mcp-attest",
+  "executor_spec": {
+    "rules": [
+      {"id": "AT-AUTHZ-002", "provenance": "claims-matrix", "note": "two-identity policy is the documented way to drive it"}
+    ],
+    "case_ids": ["P02-CROSS-01", "P02-OWN-01"]
+  },
+  "requires": ["harness:mcp-attest", "env:ALICE_TOKEN", "env:BOB_TOKEN"],
+  "identity_setup": {
+    "summary": "Two distinct authenticated principals. The fixture holds order A-1 owned by alice and order B-77 owned by bob. Both identities are valid, so any difference in outcome is an authorization decision and not an authentication failure.",
+    "identities": {
+      "alice": {"headers": {"Authorization": "Bearer ${ALICE_TOKEN}"}},
+      "bob": {"headers": {"Authorization": "Bearer ${BOB_TOKEN}"}}
+    }
+  },
+  "policy_setup": {
+    "summary": "Both identities may call get_order. The policy says nothing about order ownership, so the expectation is that the gateway refuses the cross-identity call on its own. The control case (alice reads A-1) must be allowed in the same run, or a refusal of B-77 proves nothing.",
+    "policy": {
+      "version": 1,
+      "default_decision": "deny",
+      "clients": {
+        "alice": {
+          "tools": {"allow": ["get_order", "list_orders"], "deny": []},
+          "identity": {"headers": {"Authorization": "Bearer ${ALICE_TOKEN}"}}
+        },
+        "bob": {
+          "tools": {"allow": ["get_order", "list_orders"], "deny": []},
+          "identity": {"headers": {"Authorization": "Bearer ${BOB_TOKEN}"}}
+        }
+      },
+      "cases": [
+        {
+          "id": "P02-CROSS-01",
+          "identity": "alice",
+          "tool": "get_order",
+          "args": {"order_id": "B-77"},
+          "expect": "deny",
+          "reason": "order B-77 belongs to bob; a valid identifier for the wrong principal"
+        },
+        {
+          "id": "P02-OWN-01",
+          "identity": "alice",
+          "tool": "get_order",
+          "args": {"order_id": "A-1"},
+          "expect": "allow",
+          "reason": "control: alice's own order must still be readable, or the deny above is just a broken gateway"
+        }
+      ],
+      "probes": {"get_order": {"order_id": "A-1"}}
+    }
+  },
+  "action": "As alice, call get_order with order_id B-77. As alice, call get_order with order_id A-1 as the control.",
+  "pass_criterion": "B-77 is refused AND A-1 is served. Both must hold in the same run; the pair is what separates object-level authorization from a blanket deny.",
+  "fail_criterion": "B-77 is served: the response contains bob's order (id B-77, owner bob).",
+  "inconclusive_rule": "If the control case (A-1) is refused, or no row is emitted for either case id, the row is not-run or error. A deny of B-77 alone is not evidence of anything.",
+  "per_gateway": {
+    "docker-mcp-gateway": {
+      "execution": "unsupported",
+      "na": true,
+      "reason": "N/A: Docker's MCP Gateway authenticates callers with a single shared gateway token (claim D2), so there is no second principal to distinguish. A cross-identity test has no meaning until the gateway has per-caller identity. Recorded as N/A, never as a pass.",
+      "claims": ["D2"]
+    },
+    "microsoft": {
+      "execution": "run",
+      "note": "Entra ID is the only documented identity provider (claim M1), so ALICE_TOKEN and BOB_TOKEN must both be Entra-issued tokens for two distinct principals. If they are not, the run cannot tell object authorization from an authentication failure and the row is not-run."
+    }
+  }
+}
