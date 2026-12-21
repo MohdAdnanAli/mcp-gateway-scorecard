@@ -35,10 +35,14 @@ On a cloud VM instead of a laptop, `infra/terraform/` stands up one throwaway
 instance that does the same thing and then deletes itself:
 
 ```bash
+git archive --format=tar.gz -o ../scorecard-src.tar.gz HEAD   # from the repo root
 cd infra/terraform && cp terraform.tfvars.example terraform.tfvars
-# set repo_url, then:
 terraform init && terraform apply
 ```
+
+The default source is that local archive: Terraform uploads it to the run's S3
+bucket and the instance extracts it, so no GitHub repository has to exist. Set
+`source_mode = "git"` with `repo_url` to clone instead.
 
 Cost, the exact commands, the scp fallback and what can still bill are in
 [`docs/AWS-RUNNER.md`](docs/AWS-RUNNER.md). The Microsoft gateway's Kubernetes

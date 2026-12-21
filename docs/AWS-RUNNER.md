@@ -13,18 +13,22 @@ the runner's own timeouts, and it is labelled as one.
 
 ## Commands
 
-Prerequisites: Terraform >= 1.6, AWS CLI v2, and credentials that can create an
-instance, a bucket, a role and a security group.
+The repository does not have to exist anywhere but this machine. The default
+source is a local archive that Terraform uploads to the run's S3 bucket; the
+instance downloads and extracts it. No GitHub repository, no public URL, no
+credential for the clone.
+
+From the repository root:
 
 ```bash
-aws sts get-caller-identity                 # confirm you are in the right account
+git archive --format=tar.gz -o ../scorecard-src.tar.gz HEAD   # 1. pack the tree
 
 cd infra/terraform
-cp terraform.tfvars.example terraform.tfvars
-$EDITOR terraform.tfvars                    # set repo_url, at minimum
-terraform init
-terraform plan                              # expect: 1 instance, 1 bucket, 1 role, 1 SG
-terraform apply
+cp terraform.tfvars.example terraform.tfvars                   # 2. points at ../../scorecard-src.tar.gz
+$EDITOR terraform.tfvars                                       #    adjust if you like
+terraform init                                                 # 3.
+terraform plan                                                 # 4. expect: 1 instance, 1 bucket, 1 tarball object, 1 role, 1 SG
+terraform apply                                                # 5.
 ```
 
 Watch it without opening a port:
@@ -47,16 +51,53 @@ Destroy, with a sweep that proves nothing is left:
 infra/terraform/scripts/destroy-and-verify.sh
 ```
 
+### Which steps need AWS credentials
+
+| Step | Needs |
+|---|---|
+| `git archive` | nothing. No account, no network. |
+| `cp terraform.tfvars.example`, editing it | nothing. |
+| `terraform init` | nothing (downloads providers from HashiCorp's registry). |
+| `terraform plan` | **yes**: it resolves the Ubuntu AMI, the default VPC and the caller identity, so it authenticates. |
+| `terraform apply` | **yes**: creates the instance, bucket, role and security group, and uploads the archive, so the identity running Terraform needs `s3:PutObject` on that new bucket. |
+| `terraform output`, the console log, S3 | **yes**. |
+| `destroy-and-verify.sh` | **yes**: it syncs results from S3, destroys, then sweeps. |
+
+Credentials can come from `AWS_PROFILE`, `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`,
+or `aws sso login`. Nothing here stores them: `terraform.tfvars` holds no secrets,
+and the instance gets a role, not a key.
+
+### Two source modes
+
+| `source_mode` | How the repo reaches the box | Needs |
+|---|---|---|
+| `tarball` (default) | Terraform uploads the archive to `s3://<bucket>/<prefix>/source/repo.tar.gz`; the instance downloads it, records its sha256 in the manifest, extracts it, and finds `reproduce.sh` whether the archive has a top-level directory or not | a local file |
+| `git` | the instance runs `git clone --depth 1 --branch <repo_ref> <repo_url>` | a publicly readable repository |
+
+```hcl
+# terraform.tfvars, the alternative
+source_mode = "git"
+repo_url    = "https://github.com/<owner>/mcp-gateway-scorecard.git"
+repo_ref    = "main"
+```
+
+The git path is unauthenticated on purpose. A URL with an embedded token would
+work and would also put that token in the instance's user_data, the console log
+and the S3 log upload, which is worse than not using it.
+
+Both modes end in the same place: `/opt/mcp-gateway-scorecard` with a
+`reproduce.sh` in it.
+
 ## What a run does
 
 1. Ubuntu 24.04 boots, cloud-init runs `user_data.sh.tftpl` as root.
 2. It schedules `shutdown -h +<ttl_minutes>` first, before anything else.
 3. It installs Docker CE with the Compose v2 plugin from Docker's apt repo, plus
    `python3` (3.12 on noble), git, jq and the AWS CLI.
-4. It clones `repo_url` at `repo_ref` into `/opt/mcp-gateway-scorecard`.
-   The clone is unauthenticated, so `repo_url` must be publicly readable. A URL
-   with an embedded token would work and would also put that token in the
-   instance's user_data, the console log and the S3 log upload: don't.
+4. It gets the repo into `/opt/mcp-gateway-scorecard`: by default it downloads
+   the archive Terraform uploaded to S3, records its sha256, extracts it and
+   locates `reproduce.sh`; with `source_mode = "git"` it clones `repo_url`
+   instead.
 5. It runs `./reproduce.sh` (harnesses), then `./reproduce.sh --pilot`, each
    under `timeout <run_timeout_minutes>m`. If `pilot_env_ssm_parameter` is set,
    the pilot identity tokens are pulled from SSM first and sourced.
@@ -102,6 +143,9 @@ Notes on the numbers:
   why it is the default.
 - Egress is effectively free at this size: the 100 GB/month free allowance is
   not close to being touched by a few MB of JSON and one HTML page.
+- The source archive adds no line item: uploading to S3 is free, and the
+  instance downloads it from the same region, which is free. It is a few hundred
+  KB of storage at $0.023/GB-month.
 
 ### Expected runtime
 

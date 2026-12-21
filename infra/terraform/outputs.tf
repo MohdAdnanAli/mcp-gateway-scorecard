@@ -3,6 +3,16 @@ output "project" {
   value       = var.project
 }
 
+output "source_mode" {
+  description = "Where the instance got the repo: tarball (uploaded to S3 by this config) or git."
+  value       = var.source_mode
+}
+
+output "source_location" {
+  description = "What was actually handed to the instance."
+  value       = var.source_mode == "tarball" ? "s3://${aws_s3_bucket.results.bucket}/${local.repo_tarball_s3}" : "${var.repo_url}#${var.repo_ref}"
+}
+
 output "instance_id" {
   description = "The one instance. It terminates itself when the run ends or the TTL fires."
   value       = aws_instance.runner.id

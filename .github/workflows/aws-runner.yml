@@ -1,8 +1,10 @@
 # Optional: run the scorecard on a throwaway AWS instance from GitHub Actions.
 #
-# This is a manual dispatch, not a schedule. It applies infra/terraform, waits
-# for the instance to upload run-meta/status.json, downloads the artifacts, and
-# destroys the infrastructure in a step guarded by `if: always()`.
+# This is a manual dispatch, not a schedule. It packs the checkout into a tarball,
+# applies infra/terraform (which uploads that tarball to S3 - no clone, no public
+# repo needed), waits for the instance to upload run-meta/status.json, downloads
+# the artifacts, and destroys the infrastructure in a step guarded by
+# `if: always()`.
 #
 # Off until you create the IAM role and set the repository variable
 # AWS_RUNNER_ROLE_ARN. See docs/AWS-RUNNER.md for the trust policy: it must pin
@@ -68,11 +70,17 @@ jobs:
       - name: Terraform init
         run: terraform init -input=false
 
+      - name: Pack the checkout
+        run: |
+          git -C "$GITHUB_WORKSPACE" archive --format=tar.gz \
+            -o "$RUNNER_TEMP/scorecard-src.tar.gz" HEAD
+          ls -l "$RUNNER_TEMP/scorecard-src.tar.gz"
+
       - name: Apply
         run: |
           terraform apply -auto-approve -input=false \
-            -var "repo_url=${{ github.server_url }}/${{ github.repository }}.git" \
-            -var "repo_ref=${{ github.ref_name }}" \
+            -var "source_mode=tarball" \
+            -var "repo_tarball_path=$RUNNER_TEMP/scorecard-src.tar.gz" \
             -var "instance_type=${{ inputs.instance_type }}" \
             -var "run_mode=${{ inputs.run_mode }}" \
             -var "ttl_minutes=${{ inputs.ttl_minutes }}"

@@ -1,14 +1,28 @@
-# Copy to terraform.tfvars and fill in the clone URL.
+# Copy to terraform.tfvars and set repo_tarball_path.
 # terraform.tfvars is gitignored; nothing here is secret.
 
 aws_region    = "us-east-1"
 project       = "mcp-gateway-scorecard"
 instance_type = "m7i.large"
 
-# The one value with no sensible default. Use the real clone URL once the repo
-# exists; a local path will not work because the clone happens on the instance.
-repo_url = "https://github.com/<owner>/mcp-gateway-scorecard.git"
-repo_ref = "main"
+# --- source of the repo -------------------------------------------------------
+# Default: a local archive. Terraform uploads it to the results bucket and the
+# instance extracts it, so no GitHub repository has to exist. Build one from the
+# repo root:
+#
+#   git archive --format=tar.gz -o ../scorecard-src.tar.gz HEAD
+#
+# The path resolves from this directory (infra/terraform), so ../.. is the repo
+# root and ../../scorecard-src.tar.gz is the file written above.
+source_mode       = "tarball"
+repo_tarball_path = "../../scorecard-src.tar.gz"
+
+# Alternative: clone a remote. Nothing else changes; the instance just runs
+# git clone instead of downloading the archive. The repository must be publicly
+# readable, because the clone is unauthenticated.
+# source_mode = "git"
+# repo_url    = "https://github.com/<owner>/mcp-gateway-scorecard.git"
+# repo_ref    = "main"
 
 # harnesses | pilot | both
 run_mode             = "both"

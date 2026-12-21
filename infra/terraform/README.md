@@ -13,7 +13,8 @@ file only covers the Terraform itself.
 | Resource | Why | Survives `destroy`? |
 |---|---|---|
 | `aws_instance.runner` (Ubuntu 24.04, gp3 root) | runs the suite | no, root volume is `delete_on_termination = true` |
-| `aws_s3_bucket.results` | results, page, log, manifest | no, `force_destroy = true` |
+| `aws_s3_bucket.results` | results, page, log, manifest, and the source archive | no, `force_destroy = true` |
+| `aws_s3_object.repo_tarball` (tarball mode) | the repo archive the instance extracts | no, it lives in the bucket |
 | `aws_iam_role` + instance profile | write to that one bucket prefix | no |
 | `aws_security_group` | no inbound rules unless you ask for SSH | no |
 | `random_id` | bucket and resource name suffix | n/a |
@@ -24,12 +25,17 @@ you cared about is gone.
 
 ## Usage
 
+The repo does not have to exist on GitHub. By default Terraform uploads a local
+archive to the run's bucket and the instance extracts it.
+
 ```bash
+git archive --format=tar.gz -o ../scorecard-src.tar.gz HEAD   # from the repo root
+
 cd infra/terraform
 cp terraform.tfvars.example terraform.tfvars
-$EDITOR terraform.tfvars          # at minimum: repo_url
+$EDITOR terraform.tfvars          # repo_tarball_path already points at ../../scorecard-src.tar.gz
 terraform init
-terraform plan                    # read it: one instance, one bucket
+terraform plan                    # read it: one instance, one bucket, one tarball object
 terraform apply
 ```
 
@@ -66,9 +72,13 @@ answer. Nothing here hides that.
 
 ## Variables worth knowing
 
-- `repo_url` (required) - the clone URL. There is no default because it is not
-  this repo's URL to guess.
-  The clone is unauthenticated, so the repository must be public.
+- `source_mode` - `tarball` (default) or `git`.
+- `repo_tarball_path` - the local archive, used in tarball mode. Uploaded to
+  `<prefix>/source/repo.tar.gz`; the instance downloads, sha256s and extracts it.
+  The archive may have a top-level directory or not; the bootstrap finds
+  `reproduce.sh` either way.
+- `repo_url` + `repo_ref` - used only in git mode. The clone is unauthenticated,
+  so the repository must be public.
 - `instance_type` - default `m7i.large`. `m7i.xlarge` doubles the vCPU and
   memory for exactly double the hourly price; see the cost table.
 - `run_mode` - `harnesses`, `pilot`, or `both` (default). `both` runs

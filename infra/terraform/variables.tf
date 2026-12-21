@@ -27,18 +27,41 @@ variable "root_volume_gb" {
   default     = 40
 }
 
-variable "repo_url" {
-  description = "Git URL the instance clones. Required: there is no sensible default for someone else's repository."
+variable "source_mode" {
+  description = "Where the instance gets the repo. tarball (default): this config uploads a local archive to S3 and the instance extracts it, so no GitHub repository has to exist. git: the instance clones repo_url."
   type        = string
+  default     = "tarball"
 
   validation {
-    condition     = can(regex("^(https://|git@|ssh://)", var.repo_url))
-    error_message = "repo_url must be an https, ssh or git@ clone URL."
+    condition     = contains(["tarball", "git"], var.source_mode)
+    error_message = "source_mode must be tarball or git."
+  }
+}
+
+variable "repo_tarball_path" {
+  description = "Local .tar.gz of the repo, used when source_mode = tarball. Uploaded to the results bucket and extracted on the instance. Relative paths resolve from this directory."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.repo_tarball_path == "" || can(regex("\\.(tar\\.gz|tgz|tar)$", var.repo_tarball_path))
+    error_message = "repo_tarball_path must end in .tar.gz, .tgz or .tar."
+  }
+}
+
+variable "repo_url" {
+  description = "Git URL to clone. Only used when source_mode = git."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.repo_url == "" || can(regex("^(https://|git@|ssh://)", var.repo_url))
+    error_message = "repo_url must be an https, ssh or git@ clone URL, or empty in tarball mode."
   }
 }
 
 variable "repo_ref" {
-  description = "Branch or tag to check out. A bare commit SHA does not work with git clone --branch."
+  description = "Branch or tag to check out. Only used when source_mode = git; a bare commit SHA does not work with git clone --branch."
   type        = string
   default     = "main"
 }

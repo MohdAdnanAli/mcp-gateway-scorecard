@@ -1,9 +1,13 @@
 # One throwaway instance, one bucket, and nothing that survives it.
 #
 # What this creates:
-#   - an Ubuntu 24.04 instance that installs Docker + Compose v2 + Python, clones
-#     the repo, runs ./reproduce.sh, uploads results to S3 and powers itself off
-#   - an S3 bucket for the results, with a lifecycle expiry
+#   - an Ubuntu 24.04 instance that installs Docker + Compose v2 + Python, gets the
+#     repo (from S3 by default, or by cloning), runs ./reproduce.sh, uploads results
+#     to S3 and powers itself off
+#   - an S3 bucket for the results and for the source archive, with a lifecycle
+#     expiry
+#   - the source archive itself, uploaded from a local file path, so the repo never
+#     has to exist on a git remote
 #   - an instance role that can write to that bucket and (optionally) read one SSM
 #     parameter for pilot identity tokens
 #   - a security group with no inbound rules unless you ask for SSH
@@ -43,6 +47,10 @@ locals {
 
   subnet_id = var.subnet_id != "" ? var.subnet_id : data.aws_subnets.default[0].ids[0]
   prefix    = var.results_prefix != "" ? var.results_prefix : "runs/${local.suffix}"
+
+  # Where the repo archive lands when source_mode = tarball. Under the run prefix,
+  # so it is covered by the same IAM statement and removed by force_destroy.
+  repo_tarball_s3 = "${local.prefix}/source/repo.tar.gz"
 }
 
 # Canonical's own Ubuntu 24.04 image. 24.04 ships Python 3.12, which satisfies
@@ -144,6 +152,40 @@ resource "aws_s3_bucket_policy" "results" {
   policy = data.aws_iam_policy_document.deny_insecure_transport.json
 }
 
+# ---------------------------------------------------------------- source -----
+# The default source is a local archive, not a remote. Terraform uploads it, the
+# instance downloads and extracts it, and the repo never has to exist on GitHub
+# for the study to run. `source_mode = "git"` swaps this for a clone.
+
+resource "terraform_data" "source_check" {
+  count = var.source_mode == "tarball" ? 1 : 0
+  input = var.repo_tarball_path
+
+  lifecycle {
+    precondition {
+      condition     = fileexists(var.repo_tarball_path)
+      error_message = "source_mode is tarball but repo_tarball_path does not point at a file. Build one from the repo root with: git archive --format=tar.gz -o ../scorecard-src.tar.gz HEAD"
+    }
+  }
+}
+
+resource "aws_s3_object" "repo_tarball" {
+  count = var.source_mode == "tarball" ? 1 : 0
+
+  bucket = aws_s3_bucket.results.id
+  key    = local.repo_tarball_s3
+
+  # Conditional so a missing file is never evaluated in git mode; Terraform
+  # evaluates resource arguments even when count is 0.
+  source = var.source_mode == "tarball" ? var.repo_tarball_path : null
+  etag   = var.source_mode == "tarball" ? filemd5(var.repo_tarball_path) : null
+
+  content_type           = "application/gzip"
+  server_side_encryption = "AES256"
+
+  depends_on = [terraform_data.source_check]
+}
+
 # -------------------------------------------------------------------- IAM ----
 
 data "aws_iam_policy_document" "assume" {
@@ -172,14 +214,17 @@ data "aws_iam_policy_document" "runner" {
   }
 
   statement {
-    sid    = "WriteResultsOnly"
+    sid    = "ReadWriteThisRunPrefix"
     effect = "Allow"
 
     actions = [
       "s3:PutObject",
       "s3:AbortMultipartUpload",
+      "s3:GetObject",
     ]
 
+    # Same prefix, both directions: the instance reads its own source archive from
+    # here and writes its results back. Nothing outside runs/<suffix>/ is reachable.
     resources = ["${aws_s3_bucket.results.arn}/${local.prefix}/*"]
   }
 
@@ -293,6 +338,8 @@ resource "aws_instance" "runner" {
     bucket                  = aws_s3_bucket.results.bucket
     prefix                  = local.prefix
     aws_region              = var.aws_region
+    source_mode             = var.source_mode
+    repo_tarball_key        = var.source_mode == "tarball" ? local.repo_tarball_s3 : ""
     repo_url                = var.repo_url
     repo_ref                = var.repo_ref
     run_mode                = var.run_mode
@@ -314,5 +361,6 @@ resource "aws_instance" "runner" {
   depends_on = [
     aws_s3_bucket_policy.results,
     aws_iam_role_policy.runner,
+    aws_s3_object.repo_tarball,
   ]
 }

@@ -25,6 +25,8 @@ exec > >(tee -a /var/log/scorecard-run.log) 2>&1
 BUCKET="${bucket}"
 PREFIX="${prefix}"
 REGION="${aws_region}"
+SOURCE_MODE="${source_mode}"
+REPO_TARBALL_KEY="${repo_tarball_key}"
 REPO_URL="${repo_url}"
 REPO_REF="${repo_ref}"
 RUN_MODE="${run_mode}"
@@ -48,6 +50,8 @@ PILOT_RC=99
 VALIDATE_RC=99
 SCORECARD_RC=99
 OVERALL_RC=0
+SOURCE_LOCATION="none"
+SOURCE_SHA256="none"
 
 echo "=== scorecard runner: start $STARTED_AT  mode=$RUN_MODE  ref=$REPO_REF"
 
@@ -79,6 +83,9 @@ write_manifest() {
     --arg region "$REGION" \
     --arg started "$STARTED_AT" \
     --arg finished "$(date -u +%FT%TZ)" \
+    --arg source_mode "$SOURCE_MODE" \
+    --arg source_location "$SOURCE_LOCATION" \
+    --arg source_sha256 "$SOURCE_SHA256" \
     --arg repo_url "$REPO_URL" \
     --arg repo_ref "$REPO_REF" \
     --arg git_sha "$(git -C "$WORKDIR" rev-parse HEAD 2>/dev/null || echo unknown)" \
@@ -98,6 +105,7 @@ write_manifest() {
       schema_version: "aws-run-manifest/1",
       note: "Host facts for one throwaway AWS run. Not a result record: result records live in results/ and are validated against schema/results.schema.json.",
       instance: {id: $instance_id, type: $instance_type, az: $az, region: $region},
+      source: {mode: $source_mode, location: $source_location, sha256: $source_sha256},
       run: {mode: $run_mode, started_at: $started, finished_at: $finished, repo_url: $repo_url, repo_ref: $repo_ref, git_sha: $git_sha},
       host: {python: $python, docker: $docker, compose: $compose, kernel: $kernel, cpu_count: $cpu, memory_mb: $memory_mb},
       exit_codes: {harnesses: ($harness_rc | tonumber), pilot: ($pilot_rc | tonumber), validate: ($validate_rc | tonumber), scorecard: ($scorecard_rc | tonumber)},
@@ -185,13 +193,63 @@ if ! snap list amazon-ssm-agent >/dev/null 2>&1; then
 fi
 
 # --------------------------------------------------------------------- run ---
-echo "=== clone $REPO_URL ($REPO_REF)"
+# ----------------------------------------------------------------- source ----
+# Two ways in. The default is the archive this config uploaded to S3, so nothing
+# has to exist on GitHub and nothing needs a credential. The git path is kept for
+# anyone who does want to clone a branch.
 rm -rf "$WORKDIR"
-if ! git clone --depth 1 --branch "$REPO_REF" "$REPO_URL" "$WORKDIR"; then
-  echo "error: clone failed; nothing to run"
+
+if [ "$SOURCE_MODE" = "tarball" ]; then
+  SOURCE_LOCATION="s3://$BUCKET/$REPO_TARBALL_KEY"
+  echo "=== fetch $SOURCE_LOCATION"
+  rm -f /tmp/repo.tar.gz
+  if ! aws s3 cp "$SOURCE_LOCATION" /tmp/repo.tar.gz --no-progress; then
+    echo "error: could not download the source archive; nothing to run"
+    OVERALL_RC=3
+    exit "$OVERALL_RC"
+  fi
+  SOURCE_SHA256="$(sha256sum /tmp/repo.tar.gz | awk '{print $1}')"
+  echo "=== archive sha256 $SOURCE_SHA256"
+
+  rm -rf /tmp/repo-extract
+  mkdir -p /tmp/repo-extract
+  if ! tar -xzf /tmp/repo.tar.gz -C /tmp/repo-extract; then
+    echo "error: could not extract the source archive; nothing to run"
+    OVERALL_RC=3
+    exit "$OVERALL_RC"
+  fi
+
+  # Archives come both ways: git archive puts the tree at the root, a tar of a
+  # directory puts it one level down. Find reproduce.sh rather than assume.
+  if [ -f /tmp/repo-extract/reproduce.sh ]; then
+    SRC_ROOT=/tmp/repo-extract
+  else
+    SRC_ROOT="$(find /tmp/repo-extract -maxdepth 2 -type f -name reproduce.sh -printf '%h\n' 2>/dev/null | head -1)"
+  fi
+  if [ -z "$SRC_ROOT" ] || [ ! -f "$SRC_ROOT/reproduce.sh" ]; then
+    echo "error: the archive has no reproduce.sh; nothing to run"
+    OVERALL_RC=3
+    exit "$OVERALL_RC"
+  fi
+  mkdir -p "$WORKDIR"
+  cp -a "$SRC_ROOT/." "$WORKDIR/"
+  echo "=== extracted $SRC_ROOT into $WORKDIR"
+else
+  SOURCE_LOCATION="$REPO_URL#$REPO_REF"
+  echo "=== clone $REPO_URL ($REPO_REF)"
+  if ! git clone --depth 1 --branch "$REPO_REF" "$REPO_URL" "$WORKDIR"; then
+    echo "error: clone failed; nothing to run"
+    OVERALL_RC=3
+    exit "$OVERALL_RC"
+  fi
+fi
+
+if [ ! -f "$WORKDIR/reproduce.sh" ]; then
+  echo "error: $WORKDIR/reproduce.sh is missing"
   OVERALL_RC=3
   exit "$OVERALL_RC"
 fi
+chmod +x "$WORKDIR/reproduce.sh"
 
 if [ -n "$PILOT_ENV_PARAM" ]; then
   echo "=== pilot env from SSM parameter"
