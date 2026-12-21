@@ -1,6 +1,6 @@
 {
   "schema_version": "1.0.0",
-  "generated_at": "2026-12-20T11:59:30Z",
+  "generated_at": "2026-12-21T09:09:39Z",
   "run_count": 1,
   "completed_count": 0,
   "runs": [
@@ -74,7 +74,7 @@
         "score": null,
         "availability_score": null
       },
-      "_source_path": "/downloads/extract/mcp-gateway-scorecard/results/example.not-run.json"
+      "_source_path": "results/example.not-run.json"
     }
   ]
 }

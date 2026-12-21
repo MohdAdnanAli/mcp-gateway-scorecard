@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/adnan/mcp-gateway-scorecard/schema/results.schema.json",
+  "$id": "https://github.com/MohdAdnanAli/mcp-gateway-scorecard/schema/results.schema.json",
   "title": "MCP Gateway Scorecard run record",
   "description": "One file per (gateway, harness, run). Every number on the scorecard is read from a file that validates against this schema.",
   "type": "object",

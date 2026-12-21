@@ -6,7 +6,7 @@ security harnesses, one command, every number traceable to a result file.
 ## Reproduce everything
 
 ```bash
-git clone <this-repo> && cd mcp-gateway-scorecard && ./reproduce.sh
+git clone https://github.com/MohdAdnanAli/mcp-gateway-scorecard && cd mcp-gateway-scorecard && ./reproduce.sh
 ```
 
 That is the whole thing. It checks Docker and Python, generates `.env` secrets on
@@ -14,8 +14,13 @@ first run, brings up each gateway under its own Compose profile, runs both
 harnesses against it, writes one versioned JSON record per (gateway, harness),
 tears the gateway down, and rebuilds `dist/index.html`.
 
-Requirements: Docker with Compose v2, Python 3.10+. No Python packages, no Node
-build step.
+Requirements: Docker with Compose v2, Python 3.10+. The runner itself is standard
+library only; `pip install -r requirements.txt` adds mcp-attest, which the harness
+rows and the pilot's attest-executed tests need. No Node build step.
+
+`reproduce.sh` is a thin wrapper around `python3 -m runner`, and that is the only
+entry point in the repo: one runner, one gateway registry (`runner/gateways.py`),
+one result schema. Nothing else here starts a gateway or writes a result.
 
 One gateway at a time:
 
@@ -48,6 +53,14 @@ Cost, the exact commands, the scp fallback and what can still bill are in
 [`docs/AWS-RUNNER.md`](docs/AWS-RUNNER.md). The Microsoft gateway's Kubernetes
 problem, including what a k3s detour would and would not buy, is in
 [`docs/MICROSOFT-K3S.md`](docs/MICROSOFT-K3S.md).
+
+## Disclosure
+
+Findings go to the maintainers first, 90 days by default and longer by agreement.
+Every claim in a write-up links to the raw result file and the exact command that
+produced it, and corrections are published with their date. The
+conflict-of-interest statement is in [`DISCLOSURE.md`](DISCLOSURE.md): there is
+none, and that line changes before any results are published if it ever does.
 
 ## What is not verified
 
@@ -95,6 +108,8 @@ page rather than hidden in a wrapper.
 ```
 compose.yaml                     four gateways, one profile each
 reproduce.sh                     the one command (--pilot runs the test suite)
+requirements.txt                 mcp-attest pin (the runner itself needs nothing)
+DISCLOSURE.md                    findings policy and conflict-of-interest statement
 runner/
   cli.py                         run | list | index | validate | scorecard | tests
   gateways.py                    registry: image, port, MCP path, probe
@@ -115,6 +130,7 @@ docs/AWS-RUNNER.md               cost table, commands, idle-billing risks
 docs/MICROSOFT-K3S.md            why the Kubernetes-native gateway records not-run
 harnesses/mcp-attest/            policy template (the policy is yours to write)
 fixtures/mock-mcp/               backend MCP server so gateways have something to front
+.github/workflows/ci.yml         no-Docker checks: runner loads, records validate, page builds
 .github/workflows/scorecard.yml  release watcher, weekly run, Pages publish
 ```
 
@@ -200,7 +216,17 @@ Register it in `runner/adapters/__init__.py`.
 
 ## Writing a policy
 
-`harnesses/mcp-attest/policy.template.json` is the starting point. Copy it to
-`policy.<gateway-id>.json` and write the expectations: who may call what, and
-which calls must be refused. The adapter refuses to run a gateway with no policy,
-because inventing the expectations is the same as inventing the result.
+Policies live in one place: `harnesses/mcp-attest/`. Start from
+`harnesses/mcp-attest/policy.template.json`, copy it to `policy.<gateway-id>.json`,
+and write the expectations: who may call what, and which calls must be refused. The
+adapter refuses to run a gateway with no policy, because inventing the expectations
+is the same as inventing the result.
+
+`attest init --url http://localhost:<port>/mcp --identity admin --identity reader
+--out harnesses/mcp-attest/policy.<gateway-id>.json` writes a starter you can edit.
+Check the flags against the installed version before trusting them.
+
+The twelve pilot tests do not each need a hand-written policy: their identities and
+cases are in `tests/definitions/`, and the runner writes the policy for the test it
+is about to run. That is deliberate. Every gateway has to be judged against the same
+rules, and the definitions are where those rules are written down once.

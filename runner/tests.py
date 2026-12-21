@@ -46,7 +46,7 @@ DEFINITION_SCHEMA = TESTS_DIR / "schema" / "test-definition.schema.json"
 
 PILOT_HARNESS_ID = "pilot"
 PILOT_HARNESS_NAME = "Pilot test suite (12 tests)"
-PILOT_SOURCE = "https://github.com/adnan/mcp-gateway-scorecard/tree/main/tests"
+PILOT_SOURCE = "https://github.com/MohdAdnanAli/mcp-gateway-scorecard/tree/main/tests"
 # Flips to "confirmed" the first time the suite is executed end to end against a
 # real gateway. Until then every record says so.
 PILOT_INVOCATION_STATUS = "documented-unverified"

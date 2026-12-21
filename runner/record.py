@@ -132,7 +132,12 @@ def load_all(results_dir: Path, include_examples: bool = False) -> list[dict]:
         except json.JSONDecodeError:
             continue
         if isinstance(data, dict) and data.get("schema_version") == SCHEMA_VERSION:
-            data["_source_path"] = str(path)
+            # Relative to the results dir's parent, so a published index does not
+            # carry the absolute path of whichever machine built it.
+            try:
+                data["_source_path"] = str(path.relative_to(results_dir.parent))
+            except ValueError:
+                data["_source_path"] = path.name
             records.append(data)
     records.sort(key=lambda r: r["run"]["started_at"])
     return records

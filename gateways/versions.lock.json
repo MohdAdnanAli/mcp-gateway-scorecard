@@ -46,7 +46,8 @@
       "name": "mcp-attest",
       "source": "https://github.com/Balanov/mcp-attest",
       "package": "mcp-attest (PyPI)",
-      "version_seen": "1.3.2"
+      "version_seen": "1.3.2",
+      "pinned_in": "requirements.txt"
     }
   }
 }

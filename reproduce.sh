@@ -10,6 +10,9 @@
 #
 # Exit code 0 means results were written, not that every gateway scored well.
 # A gateway that never came up is recorded as not-run with the reason.
+#
+# Requires: python3, docker with compose v2, and (for the harness rows)
+# pip install -r requirements.txt. The runner itself needs no packages.
 set -euo pipefail
 cd "$(dirname "$0")"
 

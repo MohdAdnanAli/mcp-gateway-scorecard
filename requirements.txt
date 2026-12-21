@@ -1,1 +1,6 @@
+# The harness the scorecard runs. The pin must match
+# gateways/versions.lock.json -> harnesses.mcp-attest.version_seen, so the version
+# that is installed is the version the record claims.
+#
+# The runner itself needs nothing: it is standard-library Python 3.10+.
 mcp-attest==1.3.2

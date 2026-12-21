@@ -1,12 +1,56 @@
+# Checks on every push and pull request. No Docker, no gateway, no network: the
+# runner is standard-library Python, so everything here works from a clean
+# checkout on the Python versions the README promises.
+#
+# This does not score anything. It proves the runner loads, the registry is
+# coherent, every record on disk matches the schema, the twelve pilot definitions
+# match theirs, and the page builds from whatever results exist. A green run here
+# is not a measurement and says nothing about any gateway.
 name: ci
+
 on: [push, pull_request]
+
 jobs:
   check:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.10 is the documented floor; 3.12 is what the scorecard workflow runs.
+        python: ["3.10", "3.12"]
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-python@v5
-        with: { python-version: '3.12' }
-      - run: pip install -r requirements.txt
-      - run: python -m runner.run --list
-      - run: python -m runner.run --dry-run
+        with:
+          python-version: ${{ matrix.python }}
+
+      # The runner needs nothing. mcp-attest is installed because the harness rows
+      # and the pilot's attest-executed tests use it, and a pin that does not
+      # install is worth catching here rather than on a Docker host.
+      - name: Install the harness
+        run: pip install -r requirements.txt
+
+      - name: Gateways and harness adapters
+        run: python -m runner list
+
+      - name: Result records against schema/results.schema.json
+        run: python -m runner validate
+
+      - name: Pilot definitions against their schema
+        run: python -m runner tests validate
+
+      - name: Resolve every pilot test without executing it
+        run: python -m runner tests list --json > /dev/null
+
+      # The dry run: build the page from the records on disk. This is the whole
+      # pipeline minus Docker, and it fails if a record cannot be read.
+      - name: Build the page from existing records
+        run: |
+          python -m runner scorecard --out /tmp/scorecard.html
+          test -s /tmp/scorecard.html
+
+      - name: Scripts stay executable
+        run: |
+          test -x reproduce.sh
+          test -x infra/terraform/scripts/destroy-and-verify.sh

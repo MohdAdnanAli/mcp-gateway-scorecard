@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/adnan/mcp-gateway-scorecard/tests/schema/test-definition.schema.json",
+  "$id": "https://github.com/MohdAdnanAli/mcp-gateway-scorecard/tests/schema/test-definition.schema.json",
   "title": "Pilot test definition",
   "description": "One file per test in tests/definitions/. A definition says what is being claimed, who is acting, what the action is, and what separates pass from fail. The runner executes it; it does not add expectations of its own.",
   "type": "object",
