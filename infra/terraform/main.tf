@@ -334,7 +334,10 @@ resource "aws_instance" "runner" {
     delete_on_termination = true
   }
 
-  user_data = templatefile("${path.module}/user_data.sh.tftpl", {
+  # EC2 rejects user data over 16384 bytes and this bootstrap is past that, so it
+  # goes in gzipped and base64-encoded. cloud-init unpacks gzip user data on
+  # first boot; the limit applies to the compressed bytes.
+  user_data_base64 = base64gzip(templatefile("${path.module}/user_data.sh.tftpl", {
     bucket                  = aws_s3_bucket.results.bucket
     prefix                  = local.prefix
     aws_region              = var.aws_region
@@ -348,7 +351,7 @@ resource "aws_instance" "runner" {
     allow_unverified        = var.allow_unverified_adapters ? "1" : "0"
     mock_drift_after        = var.mock_drift_after
     pilot_env_ssm_parameter = var.pilot_env_ssm_parameter
-  })
+  }))
 
   # Editing the bootstrap should give you a new box, not a box running the old
   # script. Same for a new repo URL or ref.

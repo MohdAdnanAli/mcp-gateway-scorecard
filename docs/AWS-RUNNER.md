@@ -108,7 +108,11 @@ Both modes end in the same place: `/opt/mcp-gateway-scorecard` with a
 
 ## What a run does
 
-1. Ubuntu 24.04 boots, cloud-init runs `user_data.sh.tftpl` as root.
+1. Ubuntu 24.04 boots, cloud-init runs `user_data.sh.tftpl` as root. EC2 rejects
+   user data over 16384 bytes and the rendered bootstrap is about 18.5 KB, so
+   `main.tf` passes it as `user_data_base64 = base64gzip(...)`: about 6.6 KB
+   gzipped, 9.7 KB of headroom, and cloud-init unpacks gzip user data on first
+   boot.
 2. It schedules `shutdown -h +<ttl_minutes>` first, before anything else.
 3. It installs Docker CE with the Compose v2 plugin from Docker's apt repo, plus
    `python3` (3.12 on noble), git, jq and the AWS CLI.
