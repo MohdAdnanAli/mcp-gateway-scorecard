@@ -56,6 +56,12 @@ the run reached, every exit code and a one-line reason, so a run that dies still
 says what happened. If a run leaves nothing at all in the bucket, the bootstrap
 never got as far as installing the AWS CLI: read the console log instead.
 
+If the CLI is missing altogether the log and the status object still go up: the
+bootstrap signs its own PUT with curl and the instance profile credentials from
+IMDS. `run-meta/status.json` records `aws_cli.present`, `aws_cli.source` and the
+version, so a box that never got a working CLI says so in the bucket instead of
+just leaving it empty.
+
 Collect the results:
 
 ```bash
@@ -109,13 +115,16 @@ Both modes end in the same place: `/opt/mcp-gateway-scorecard` with a
 ## What a run does
 
 1. Ubuntu 24.04 boots, cloud-init runs `user_data.sh.tftpl` as root. EC2 rejects
-   user data over 16384 bytes and the rendered bootstrap is about 18.5 KB, so
-   `main.tf` passes it as `user_data_base64 = base64gzip(...)`: about 6.6 KB
-   gzipped, 9.7 KB of headroom, and cloud-init unpacks gzip user data on first
+   user data over 16384 bytes and the rendered bootstrap is about 25 KB, so
+   `main.tf` passes it as `user_data_base64 = base64gzip(...)`: about 8.7 KB
+   gzipped, 7.6 KB of headroom, and cloud-init unpacks gzip user data on first
    boot.
 2. It schedules `shutdown -h +<ttl_minutes>` first, before anything else.
 3. It installs Docker CE with the Compose v2 plugin from Docker's apt repo, plus
-   `python3` (3.12 on noble), git, jq and the AWS CLI.
+   `python3` (3.12 on noble), git and jq. The AWS CLI comes from AWS's own v2 zip
+   rather than apt: Ubuntu 24.04 ships no `awscli` package (22.04 did), and every
+   upload depends on the CLI, so the zip is the primary route and apt is only a
+   fallback.
 4. It gets the repo into `/opt/mcp-gateway-scorecard`: by default it downloads
    the archive Terraform uploaded to S3, records its sha256, extracts it and
    locates `reproduce.sh`; with `source_mode = "git"` it clones `repo_url`

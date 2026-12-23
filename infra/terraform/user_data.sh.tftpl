@@ -78,6 +78,11 @@ STARTED_AT="$(date -u +%FT%TZ)"
 PHASE="boot"
 REASON=""
 FINISHED=""
+AWS_BIN="missing"
+AWS_PRESENT=0
+AWS_SOURCE="none"
+AWS_VERSION="none"
+UPLOADS_OK=0
 HARNESS_RC=99
 PILOT_RC=99
 VALIDATE_RC=99
@@ -110,31 +115,109 @@ phase() {
   PHASE="$1"
 }
 
-# One bounded S3 copy. `timeout` is the point of this function: the AWS CLI
-# retries on its own and can sit on a stalled connection for minutes, and the
-# thing reporting on the run must never be able to wedge the run. Every failure
-# is logged and swallowed; no caller depends on the result.
-s3_put() {
-  local src="$1" dest="$2"
-  if ! command -v aws >/dev/null 2>&1; then
-    echo "warn: aws cli not installed yet, skipped $dest"
+# ------------------------------------------------------- upload fallback ----
+# A signed PUT that needs no AWS CLI: curl, openssl and sha256sum are all on the
+# base image. The first two runs uploaded nothing because the AWS CLI was never
+# installed (Ubuntu 24.04 has no awscli package) and every upload path bailed on
+# `command -v aws`. This path exists so a missing CLI cannot take the log with it.
+hmac_hex() { # hex key, data -> hex digest
+  printf '%s' "$2" | openssl dgst -sha256 -mac HMAC -macopt "hexkey:$1" -hex 2>/dev/null | awk '{print $NF}'
+}
+
+# Role credentials from IMDSv2, parsed without jq (which may be missing too).
+imds_creds() {
+  local tok role json
+  AK=""
+  SK=""
+  ST=""
+  tok=$(curl -fsS --max-time 3 -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 300' \
+    http://169.254.169.254/latest/api/token 2>/dev/null) || return 1
+  [ -n "$tok" ] || return 1
+  role=$(curl -fsS --max-time 3 -H "X-aws-ec2-metadata-token: $tok" \
+    http://169.254.169.254/latest/meta-data/iam/security-credentials/ 2>/dev/null | head -1) || return 1
+  [ -n "$role" ] || return 1
+  json=$(curl -fsS --max-time 3 -H "X-aws-ec2-metadata-token: $tok" \
+    "http://169.254.169.254/latest/meta-data/iam/security-credentials/$role" 2>/dev/null | tr -d '\n') || return 1
+  AK=$(printf '%s' "$json" | sed -n 's/.*"AccessKeyId"[ ]*:[ ]*"\([^"]*\)".*/\1/p')
+  SK=$(printf '%s' "$json" | sed -n 's/.*"SecretAccessKey"[ ]*:[ ]*"\([^"]*\)".*/\1/p')
+  ST=$(printf '%s' "$json" | sed -n 's/.*"Token"[ ]*:[ ]*"\([^"]*\)".*/\1/p')
+  [ -n "$AK" ] && [ -n "$SK" ] && [ -n "$ST" ]
+}
+
+# SigV4 PUT, virtual-hosted style. Keys under the run prefix are [A-Za-z0-9/._-],
+# so the canonical URI is the key itself; headers are signed in lexicographic
+# order, host first, and the session token is signed too.
+curl_put() {
+  local src="$1" key="$2" host amzdate datestamp phash creq creq_hash sts k sig code body
+  if ! command -v openssl >/dev/null 2>&1 || ! command -v sha256sum >/dev/null 2>&1; then
+    echo "UPLOAD-FAILED (no aws cli and no openssl to sign with) $key"
     return 1
   fi
-  if ! timeout "$LOG_SYNC_TIMEOUT" aws s3 cp "$src" "$dest" --no-progress --only-show-errors; then
-    echo "warn: upload failed or timed out after $LOG_SYNC_TIMEOUT s: $dest"
+  if ! imds_creds; then
+    echo "UPLOAD-FAILED (no aws cli and no imds credentials) $key"
     return 1
   fi
-  return 0
+  # Snapshot first: the log is being appended to, and the hash must describe the
+  # bytes that are actually sent. A unique name keeps a still-running copy from
+  # an earlier cycle out of this one.
+  body=$(mktemp /tmp/sigv4-body.XXXXXX) || { echo "UPLOAD-FAILED (cannot stage $src)"; return 1; }
+  cp "$src" "$body" 2>/dev/null || { rm -f "$body"; echo "UPLOAD-FAILED (cannot stage $src)"; return 1; }
+  host="$BUCKET.s3.$REGION.amazonaws.com"
+  amzdate=$(date -u +%Y%m%dT%H%M%SZ)
+  datestamp=$(date -u +%Y%m%d)
+  phash=$(sha256sum "$body" | cut -d' ' -f1)
+  creq=$(printf 'PUT\n/%s/%s\n\nhost:%s\nx-amz-content-sha256:%s\nx-amz-date:%s\nx-amz-security-token:%s\n\nhost;x-amz-content-sha256;x-amz-date;x-amz-security-token\n%s' \
+    "$PREFIX" "$key" "$host" "$phash" "$amzdate" "$ST" "$phash")
+  creq_hash=$(printf '%s' "$creq" | sha256sum | cut -d' ' -f1)
+  sts=$(printf 'AWS4-HMAC-SHA256\n%s\n%s/%s/s3/aws4_request\n%s' \
+    "$amzdate" "$datestamp" "$REGION" "$creq_hash")
+  k=$(printf '%s' "$datestamp" | openssl dgst -sha256 -hmac "AWS4$SK" -hex 2>/dev/null | awk '{print $NF}')
+  k=$(hmac_hex "$k" "$REGION")
+  k=$(hmac_hex "$k" "s3")
+  k=$(hmac_hex "$k" "aws4_request")
+  sig=$(hmac_hex "$k" "$sts")
+  code=$(curl -sS -o /tmp/sigv4-resp -w '%%{http_code}' --max-time "$LOG_SYNC_TIMEOUT" \
+    -X PUT -T "$body" \
+    -H "x-amz-content-sha256: $phash" \
+    -H "x-amz-date: $amzdate" \
+    -H "x-amz-security-token: $ST" \
+    -H "Authorization: AWS4-HMAC-SHA256 Credential=$AK/$datestamp/$REGION/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date;x-amz-security-token, Signature=$sig" \
+    "https://$host/$PREFIX/$key" 2>/dev/null) || code="000"
+  rm -f "$body"
+  if [ "$code" = "200" ]; then
+    echo "uploaded by curl+imds: s3://$BUCKET/$PREFIX/$key"
+    return 0
+  fi
+  echo "UPLOAD-FAILED (curl sigv4) s3://$BUCKET/$PREFIX/$key http=$code $(head -c 300 /tmp/sigv4-resp 2>/dev/null)"
+  return 1
+}
+
+# One bounded S3 copy of one file, by whichever route works. `timeout` is the
+# point: the AWS CLI retries on its own and can sit on a stalled connection for
+# minutes, and reporting must never be able to wedge the run. Every failure is
+# logged and swallowed; no caller depends on the result.
+s3_put() { # file, key relative to the run prefix
+  local src="$1" key="$2"
+  if command -v aws >/dev/null 2>&1; then
+    if timeout "$LOG_SYNC_TIMEOUT" aws s3 cp "$src" "s3://$BUCKET/$PREFIX/$key" --no-progress --only-show-errors; then
+      UPLOADS_OK=$((UPLOADS_OK + 1))
+      return 0
+    fi
+    echo "warn: aws s3 cp failed for $key; falling back to signed curl"
+  fi
+  if curl_put "$src" "$key"; then
+    UPLOADS_OK=$((UPLOADS_OK + 1))
+    return 0
+  fi
+  return 1
 }
 
 # The live log: every LOG_SYNC_INTERVAL seconds, copy what the log file holds
-# right now. Skipped while the AWS CLI is still being installed, which is why
-# the install step below puts awscli first.
+# right now, by either route, and keep trying until the run ends.
 log_sync() {
   while :; do
     sleep "$LOG_SYNC_INTERVAL" || break
-    command -v aws >/dev/null 2>&1 || continue
-    s3_put "$LOG" "$LOG_OBJECT" || true
+    s3_put "$LOG" "logs/scorecard-run.log" || true
   done
 }
 
@@ -172,6 +255,10 @@ write_status() {
     --argjson pilot_rc "$PILOT_RC" \
     --argjson validate_rc "$VALIDATE_RC" \
     --argjson scorecard_rc "$SCORECARD_RC" \
+    --arg aws_source "$AWS_SOURCE" \
+    --arg aws_bin "$AWS_BIN" \
+    --arg aws_version "$AWS_VERSION" \
+    --argjson aws_present "$AWS_PRESENT" \
     '{
       schema_version: "aws-run-status/1",
       instance_id: $instance_id,
@@ -182,6 +269,7 @@ write_status() {
       run_mode: $run_mode,
       log: $log,
       ok: ($ok == 0),
+      aws_cli: {present: ($aws_present == 1), path: $aws_bin, source: $aws_source, version: $aws_version},
       exit_codes: {
         harnesses: $harness_rc,
         pilot: $pilot_rc,
@@ -238,30 +326,35 @@ write_manifest() {
 }
 
 upload() {
-  if ! command -v aws >/dev/null 2>&1; then
-    echo "warn: aws cli missing, nothing uploaded"
-    return 1
+  # The log, the manifest, the artifact tarball and status.json go through
+  # s3_put, so each is tried with the CLI and then with signed curl. The two
+  # directory syncs need the CLI; without it the artifact tarball still carries
+  # results/ and dist/.
+  s3_put "$LOG" "logs/scorecard-run.log" || true
+  if [ -f "$META_DIR/manifest.json" ]; then
+    s3_put "$META_DIR/manifest.json" "run-meta/manifest.json" || true
   fi
-  # Bounded, and never fatal: the final copy of the log is the one that must land.
-  s3_put "$LOG" "$LOG_OBJECT" || true
-  [ -f "$META_DIR/manifest.json" ] && aws s3 cp "$META_DIR/manifest.json" \
-    "s3://$BUCKET/$PREFIX/run-meta/manifest.json" --no-progress || true
-  if [ -d "$WORKDIR/results" ]; then
-    aws s3 sync "$WORKDIR/results" "s3://$BUCKET/$PREFIX/results" --no-progress \
-      || echo "warn: results upload failed"
-  fi
-  if [ -d "$WORKDIR/dist" ]; then
-    aws s3 sync "$WORKDIR/dist" "s3://$BUCKET/$PREFIX/dist" --no-progress \
-      || echo "warn: dist upload failed"
+  if command -v aws >/dev/null 2>&1; then
+    if [ -d "$WORKDIR/results" ]; then
+      aws s3 sync "$WORKDIR/results" "s3://$BUCKET/$PREFIX/results" --no-progress \
+        || echo "warn: results upload failed"
+    fi
+    if [ -d "$WORKDIR/dist" ]; then
+      aws s3 sync "$WORKDIR/dist" "s3://$BUCKET/$PREFIX/dist" --no-progress \
+        || echo "warn: dist upload failed"
+    fi
+  else
+    echo "warn: no aws cli: results/ and dist/ go up only inside artifacts.tar.gz"
   fi
   if [ -d "$WORKDIR" ]; then
-    tar -czf "$META_DIR/artifacts.tar.gz" -C "$WORKDIR" results dist 2>/dev/null \
-      && aws s3 cp "$META_DIR/artifacts.tar.gz" "s3://$BUCKET/$PREFIX/artifacts.tar.gz" --no-progress \
-      || echo "warn: artifact tarball skipped"
+    if tar -czf "$META_DIR/artifacts.tar.gz" -C "$WORKDIR" results dist 2>/dev/null; then
+      s3_put "$META_DIR/artifacts.tar.gz" "artifacts.tar.gz" || true
+    else
+      echo "warn: artifact tarball skipped"
+    fi
   fi
   # Written last: a poller that sees this knows the upload is complete.
-  aws s3 cp "$META_DIR/status.json" "$STATUS_OBJECT" --no-progress \
-    || echo "warn: status upload failed"
+  s3_put "$META_DIR/status.json" "run-meta/status.json" || echo "warn: status upload failed"
 }
 
 # Every exit path goes through here: normal end, an explicit `exit 3` on a bad
@@ -283,6 +376,10 @@ finish() {
   sleep 1
   write_manifest
   upload
+  if [ "$UPLOADS_OK" -eq 0 ]; then
+    echo "ERROR: nothing reached s3://$BUCKET/$PREFIX this run."
+    echo "ERROR: the log and status.json exist only on this instance, which is about to terminate."
+  fi
   echo "=== scorecard runner: powering off at $(date -u +%FT%TZ)"
   sync
   sleep 2
@@ -298,18 +395,45 @@ LOG_SYNC_PID=$!
 echo "=== live log: $LOG_OBJECT  (every $LOG_SYNC_INTERVAL s, timeout $LOG_SYNC_TIMEOUT s per copy)"
 
 # ------------------------------------------------------------------ install --
-# awscli goes first and on its own: the live log cannot leave the box until it
-# exists, so it is the one package that buys evidence rather than convenience.
 phase install
-echo "=== apt: aws cli (needed by the live log)"
-apt-get update -y
-apt-get install -y --no-install-recommends awscli \
-  || echo "warn: awscli install had errors; the live log will not upload until it works"
-
 echo "=== apt: base packages"
+apt-get update -y
 apt-get install -y --no-install-recommends \
-  ca-certificates curl gnupg git jq unzip tar gzip python3 \
+  ca-certificates curl gnupg git jq unzip tar gzip python3 openssl \
   || echo "warn: base package install had errors"
+
+# The AWS CLI, which every upload depends on. Ubuntu 24.04 has no awscli package
+# at all (22.04 did, 24.04 does not), so the primary route is AWS's own v2 zip
+# and apt is kept only as a fallback for images that do carry the package.
+install_aws_v2() {
+  local arch
+  case "$(uname -m)" in
+    x86_64) arch=x86_64 ;;
+    aarch64) arch=aarch64 ;;
+    *) echo "warn: no aws cli zip for $(uname -m)"; return 1 ;;
+  esac
+  rm -rf /tmp/awscliv2.zip /tmp/aws
+  curl -fsSL --retry 3 --connect-timeout 10 --max-time 120 \
+    -o /tmp/awscliv2.zip "https://awscli.amazonaws.com/awscli-exe-linux-$arch.zip" \
+    || { echo "warn: aws cli zip download failed"; return 1; }
+  unzip -q -o /tmp/awscliv2.zip -d /tmp \
+    || { echo "warn: aws cli zip unpack failed"; return 1; }
+  /tmp/aws/install --update \
+    || { echo "warn: aws cli v2 installer failed"; return 1; }
+  command -v aws >/dev/null 2>&1
+}
+
+echo "=== aws cli: v2 zip from awscli.amazonaws.com"
+if install_aws_v2; then
+  AWS_SOURCE="zip"
+else
+  echo "warn: v2 zip route failed; trying the apt package"
+  if apt-get install -y --no-install-recommends awscli; then
+    if command -v aws >/dev/null 2>&1; then AWS_SOURCE="apt"; fi
+  else
+    echo "warn: apt awscli failed too (expected on Ubuntu 24.04)"
+  fi
+fi
 
 phase docker
 echo "=== apt: docker from Docker's own repository"
@@ -336,6 +460,19 @@ if ! snap list amazon-ssm-agent >/dev/null 2>&1; then
   snap install amazon-ssm-agent --classic >/dev/null 2>&1 || echo "note: ssm agent not installed (console log and S3 still work)"
 fi
 
+# ------------------------------------------------------- uploader check -----
+# Recorded in status.json either way: "no aws cli" is the fact that explains an
+# empty bucket, and it should not have to be inferred from a missing object.
+if command -v aws >/dev/null 2>&1; then
+  AWS_BIN="$(command -v aws)"
+  AWS_PRESENT=1
+  AWS_VERSION="$(aws --version 2>&1 | head -1)"
+  echo "=== uploader: aws cli ($AWS_SOURCE) $AWS_BIN $AWS_VERSION"
+else
+  echo "ERROR: no aws cli after the zip and apt routes. Uploads now depend on"
+  echo "ERROR: signed curl + IMDS credentials; results/ and dist/ will not sync."
+fi
+
 # --------------------------------------------------------------------- run ---
 # ----------------------------------------------------------------- source ----
 # Two ways in. The default is the archive this config uploaded to S3, so nothing
@@ -348,6 +485,12 @@ if [ "$SOURCE_MODE" = "tarball" ]; then
   SOURCE_LOCATION="s3://$BUCKET/$REPO_TARBALL_KEY"
   echo "=== fetch $SOURCE_LOCATION"
   rm -f /tmp/repo.tar.gz
+  if ! command -v aws >/dev/null 2>&1; then
+    echo "error: no aws cli, so the source archive cannot be fetched"
+    REASON="no aws cli to fetch the source archive"
+    OVERALL_RC=3
+    exit "$OVERALL_RC"
+  fi
   if ! aws s3 cp "$SOURCE_LOCATION" /tmp/repo.tar.gz --no-progress; then
     echo "error: could not download the source archive; nothing to run"
     REASON="could not download the source archive from S3"
