@@ -38,6 +38,24 @@ terraform output -raw follow_logs | bash    # user_data output via the EC2 conso
 terraform output -raw results_url           # S3 console
 ```
 
+### Where the live log is
+
+The bootstrap stamps every line it prints with a UTC time, writes it to
+`/var/log/scorecard-run.log` on the instance, and copies that file to S3 every
+30 seconds while the run is still going:
+
+```bash
+aws s3 cp "s3://$(terraform output -raw s3_bucket)/$(terraform output -raw s3_prefix)/logs/scorecard-run.log" - | tail -50
+```
+
+The first copy appears in S3 within about a minute of boot, as soon as the AWS
+CLI is installed (the bootstrap installs it first, before anything else, for
+exactly this reason), and the object is refreshed on every exit path. It is
+written and uploaded alongside `run-meta/status.json`, which records the phase
+the run reached, every exit code and a one-line reason, so a run that dies still
+says what happened. If a run leaves nothing at all in the bucket, the bootstrap
+never got as far as installing the AWS CLI: read the console log instead.
+
 Collect the results:
 
 ```bash

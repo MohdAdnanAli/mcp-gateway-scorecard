@@ -9,6 +9,13 @@
 # Design notes:
 #   * No `set -e`. A failed step must still reach finish(), because finish() is
 #     what uploads whatever exists and then terminates the instance.
+#   * Every line this script prints is timestamped and lands in one log file, and
+#     that file is copied to S3 every 30 seconds while the run is still going.
+#     The first version of this bootstrap uploaded only at the end, so a run that
+#     died early left an empty bucket, a terminated instance and nothing to
+#     diagnose from. A log that only leaves on success is not evidence.
+#   * The log upload is bounded by `timeout` and never aborts the run: reporting
+#     on the bootstrap must not be able to break the bootstrap.
 #   * Three independent ways to stop billing: the run ending, the TTL watchdog
 #     scheduled at the top, and `terraform destroy`. Any one of them is enough.
 #   * Nothing secret is in this script. Pilot identity tokens come from an SSM
@@ -20,7 +27,23 @@
 if [ -z "$BASH_VERSION" ]; then exec /bin/bash "$0" "$@"; fi
 
 set -uo pipefail
-exec > >(tee -a /var/log/scorecard-run.log) 2>&1
+
+# ---------------------------------------------------------------- logging ----
+# From here on stdout and stderr are one stream: each line is stamped with a UTC
+# time, appended to $LOG and passed on to the console (cloud-init keeps that).
+# The stamp is added in the reader rather than by each caller, so the output of
+# apt, docker, the harnesses and the python runner is stamped too.
+LOG="/var/log/scorecard-run.log"
+mkdir -p "$(dirname "$LOG")" 2>/dev/null || true
+# The reader ignores the shutdown signals on purpose. A `shutdown -h` signals
+# every process in the cgroup, and if the reader died first the exit path below
+# would write into a closed pipe and lose its own last lines.
+exec > >(
+  trap '' TERM INT HUP
+  while IFS= read -r line || [ -n "$line" ]; do
+    printf '%s %s\n' "$(date -u +%FT%TZ)" "$line"
+  done | tee -a "$LOG"
+) 2>&1
 
 BUCKET="${bucket}"
 PREFIX="${prefix}"
@@ -38,13 +61,23 @@ PILOT_ENV_PARAM="${pilot_env_ssm_parameter}"
 
 WORKDIR="/opt/mcp-gateway-scorecard"
 META_DIR="/opt/scorecard-run-meta"
-LOG="/var/log/scorecard-run.log"
+LOG_OBJECT="s3://$BUCKET/$PREFIX/logs/scorecard-run.log"
+STATUS_OBJECT="s3://$BUCKET/$PREFIX/run-meta/status.json"
+# How often the live log is copied to S3, and how long one copy may take. Both
+# are overridable so the failure paths can be exercised in seconds; the defaults
+# are what a real boot uses.
+LOG_SYNC_INTERVAL=$${LOG_SYNC_INTERVAL:-30}
+LOG_SYNC_TIMEOUT=$${LOG_SYNC_TIMEOUT:-20}
+LOG_SYNC_PID=""
 
 export AWS_DEFAULT_REGION="$REGION"
 export DEBIAN_FRONTEND=noninteractive
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 STARTED_AT="$(date -u +%FT%TZ)"
+PHASE="boot"
+REASON=""
+FINISHED=""
 HARNESS_RC=99
 PILOT_RC=99
 VALIDATE_RC=99
@@ -69,6 +102,95 @@ IMDS_TOKEN="$(curl -fsS -X PUT --max-time 2 -H 'X-aws-ec2-metadata-token-ttl-sec
 INSTANCE_ID="$(imds instance-id)"
 INSTANCE_TYPE="$(imds instance-type)"
 AZ="$(imds placement/availability-zone)"
+
+# --------------------------------------------------------------- helpers -----
+# Which stage the run reached. status.json carries this, so a status object that
+# arrives without a log still says how far the box got.
+phase() {
+  PHASE="$1"
+}
+
+# One bounded S3 copy. `timeout` is the point of this function: the AWS CLI
+# retries on its own and can sit on a stalled connection for minutes, and the
+# thing reporting on the run must never be able to wedge the run. Every failure
+# is logged and swallowed; no caller depends on the result.
+s3_put() {
+  local src="$1" dest="$2"
+  if ! command -v aws >/dev/null 2>&1; then
+    echo "warn: aws cli not installed yet, skipped $dest"
+    return 1
+  fi
+  if ! timeout "$LOG_SYNC_TIMEOUT" aws s3 cp "$src" "$dest" --no-progress --only-show-errors; then
+    echo "warn: upload failed or timed out after $LOG_SYNC_TIMEOUT s: $dest"
+    return 1
+  fi
+  return 0
+}
+
+# The live log: every LOG_SYNC_INTERVAL seconds, copy what the log file holds
+# right now. Skipped while the AWS CLI is still being installed, which is why
+# the install step below puts awscli first.
+log_sync() {
+  while :; do
+    sleep "$LOG_SYNC_INTERVAL" || break
+    command -v aws >/dev/null 2>&1 || continue
+    s3_put "$LOG" "$LOG_OBJECT" || true
+  done
+}
+
+stop_log_sync() {
+  if [ -n "$LOG_SYNC_PID" ]; then
+    kill "$LOG_SYNC_PID" 2>/dev/null || true
+    wait "$LOG_SYNC_PID" 2>/dev/null || true
+    LOG_SYNC_PID=""
+  fi
+}
+
+# One machine-readable line of truth about how this boot ended. Written on every
+# exit path and uploaded with the log, so the answer to "what happened?" does not
+# depend on the console still being readable.
+write_status() {
+  mkdir -p "$META_DIR" 2>/dev/null || true
+  local reason="$REASON"
+  if [ -z "$reason" ]; then
+    if [ "$OVERALL_RC" -eq 0 ]; then
+      reason="completed"
+    else
+      reason="exited with code $OVERALL_RC"
+    fi
+  fi
+  jq -n \
+    --arg instance_id "$INSTANCE_ID" \
+    --arg started "$STARTED_AT" \
+    --arg finished "$(date -u +%FT%TZ)" \
+    --arg phase "$PHASE" \
+    --arg reason "$reason" \
+    --arg run_mode "$RUN_MODE" \
+    --arg log "$LOG_OBJECT" \
+    --argjson ok "$OVERALL_RC" \
+    --argjson harness_rc "$HARNESS_RC" \
+    --argjson pilot_rc "$PILOT_RC" \
+    --argjson validate_rc "$VALIDATE_RC" \
+    --argjson scorecard_rc "$SCORECARD_RC" \
+    '{
+      schema_version: "aws-run-status/1",
+      instance_id: $instance_id,
+      started_at: $started,
+      finished_at: $finished,
+      phase: $phase,
+      reason: $reason,
+      run_mode: $run_mode,
+      log: $log,
+      ok: ($ok == 0),
+      exit_codes: {
+        harnesses: $harness_rc,
+        pilot: $pilot_rc,
+        validate: $validate_rc,
+        scorecard: $scorecard_rc,
+        overall: $ok
+      }
+    }' > "$META_DIR/status.json" 2>/dev/null || echo "warn: status generation failed"
+}
 
 write_manifest() {
   mkdir -p "$META_DIR"
@@ -112,14 +234,7 @@ write_manifest() {
       images: $images
     }' > "$META_DIR/manifest.json" 2>/dev/null || echo "warn: manifest generation failed"
 
-  jq -n \
-    --arg instance_id "$INSTANCE_ID" \
-    --arg finished "$(date -u +%FT%TZ)" \
-    --argjson ok "$OVERALL_RC" \
-    --argjson harness_rc "$HARNESS_RC" \
-    --argjson pilot_rc "$PILOT_RC" \
-    '{schema_version: "aws-run-status/1", instance_id: $instance_id, finished_at: $finished, ok: ($ok == 0), exit_codes: {harnesses: $harness_rc, pilot: $pilot_rc}}' \
-    > "$META_DIR/status.json" 2>/dev/null || echo "warn: status generation failed"
+  write_status
 }
 
 upload() {
@@ -127,8 +242,8 @@ upload() {
     echo "warn: aws cli missing, nothing uploaded"
     return 1
   fi
-  aws s3 cp "$LOG" "s3://$BUCKET/$PREFIX/logs/scorecard-run.log" --no-progress \
-    || echo "warn: log upload failed"
+  # Bounded, and never fatal: the final copy of the log is the one that must land.
+  s3_put "$LOG" "$LOG_OBJECT" || true
   [ -f "$META_DIR/manifest.json" ] && aws s3 cp "$META_DIR/manifest.json" \
     "s3://$BUCKET/$PREFIX/run-meta/manifest.json" --no-progress || true
   if [ -d "$WORKDIR/results" ]; then
@@ -145,13 +260,27 @@ upload() {
       || echo "warn: artifact tarball skipped"
   fi
   # Written last: a poller that sees this knows the upload is complete.
-  aws s3 cp "$META_DIR/status.json" "s3://$BUCKET/$PREFIX/run-meta/status.json" --no-progress \
+  aws s3 cp "$META_DIR/status.json" "$STATUS_OBJECT" --no-progress \
     || echo "warn: status upload failed"
 }
 
+# Every exit path goes through here: normal end, an explicit `exit 3` on a bad
+# source, a phase that failed, or a signal from the TTL watchdog. The log is
+# copied once more and status.json is uploaded with it.
 finish() {
   local rc=$1
+  if [ -n "$FINISHED" ]; then return 0; fi
+  FINISHED=1
+  # If the log pipe has already gone (a killed reader), a write would raise
+  # SIGPIPE and end the script before it uploads anything. Ignore it: the exit
+  # path is the one place that must not die of a broken pipe.
+  trap '' PIPE
   echo "=== scorecard runner: finishing (exit $rc) at $(date -u +%FT%TZ)"
+  echo "=== scorecard runner: phase reached $PHASE  reason $REASON"
+  # Stop the periodic copy first, so it cannot overwrite the final log with an
+  # older one; then let the timestamp pipe drain into the file before uploading.
+  stop_log_sync
+  sleep 1
   write_manifest
   upload
   echo "=== scorecard runner: powering off at $(date -u +%FT%TZ)"
@@ -160,14 +289,29 @@ finish() {
   poweroff
 }
 trap 'finish $?' EXIT
+# A shutdown signal (the TTL watchdog, or anything else stopping the box) does
+# not run an EXIT trap on its own, so route it through one that does.
+trap 'REASON="stopped by a signal (TTL watchdog or shutdown)"; OVERALL_RC=143; exit 143' TERM INT HUP
+
+log_sync &
+LOG_SYNC_PID=$!
+echo "=== live log: $LOG_OBJECT  (every $LOG_SYNC_INTERVAL s, timeout $LOG_SYNC_TIMEOUT s per copy)"
 
 # ------------------------------------------------------------------ install --
-echo "=== apt: base packages"
+# awscli goes first and on its own: the live log cannot leave the box until it
+# exists, so it is the one package that buys evidence rather than convenience.
+phase install
+echo "=== apt: aws cli (needed by the live log)"
 apt-get update -y
+apt-get install -y --no-install-recommends awscli \
+  || echo "warn: awscli install had errors; the live log will not upload until it works"
+
+echo "=== apt: base packages"
 apt-get install -y --no-install-recommends \
-  ca-certificates curl gnupg git jq unzip tar gzip python3 awscli \
+  ca-certificates curl gnupg git jq unzip tar gzip python3 \
   || echo "warn: base package install had errors"
 
+phase docker
 echo "=== apt: docker from Docker's own repository"
 install -m 0755 -d /etc/apt/keyrings
 curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc \
@@ -197,6 +341,7 @@ fi
 # Two ways in. The default is the archive this config uploaded to S3, so nothing
 # has to exist on GitHub and nothing needs a credential. The git path is kept for
 # anyone who does want to clone a branch.
+phase source
 rm -rf "$WORKDIR"
 
 if [ "$SOURCE_MODE" = "tarball" ]; then
@@ -205,6 +350,7 @@ if [ "$SOURCE_MODE" = "tarball" ]; then
   rm -f /tmp/repo.tar.gz
   if ! aws s3 cp "$SOURCE_LOCATION" /tmp/repo.tar.gz --no-progress; then
     echo "error: could not download the source archive; nothing to run"
+    REASON="could not download the source archive from S3"
     OVERALL_RC=3
     exit "$OVERALL_RC"
   fi
@@ -215,6 +361,7 @@ if [ "$SOURCE_MODE" = "tarball" ]; then
   mkdir -p /tmp/repo-extract
   if ! tar -xzf /tmp/repo.tar.gz -C /tmp/repo-extract; then
     echo "error: could not extract the source archive; nothing to run"
+    REASON="could not extract the source archive"
     OVERALL_RC=3
     exit "$OVERALL_RC"
   fi
@@ -228,6 +375,7 @@ if [ "$SOURCE_MODE" = "tarball" ]; then
   fi
   if [ -z "$SRC_ROOT" ] || [ ! -f "$SRC_ROOT/reproduce.sh" ]; then
     echo "error: the archive has no reproduce.sh; nothing to run"
+    REASON="the source archive has no reproduce.sh"
     OVERALL_RC=3
     exit "$OVERALL_RC"
   fi
@@ -239,6 +387,7 @@ else
   echo "=== clone $REPO_URL ($REPO_REF)"
   if ! git clone --depth 1 --branch "$REPO_REF" "$REPO_URL" "$WORKDIR"; then
     echo "error: clone failed; nothing to run"
+    REASON="git clone failed"
     OVERALL_RC=3
     exit "$OVERALL_RC"
   fi
@@ -246,6 +395,7 @@ fi
 
 if [ ! -f "$WORKDIR/reproduce.sh" ]; then
   echo "error: $WORKDIR/reproduce.sh is missing"
+  REASON="reproduce.sh is missing from the checkout"
   OVERALL_RC=3
   exit "$OVERALL_RC"
 fi
@@ -267,15 +417,21 @@ fi
 export SCORECARD_ALLOW_UNVERIFIED_ADAPTERS="$ALLOW_UNVERIFIED"
 export MOCK_MCP_DRIFT_AFTER="$MOCK_DRIFT"
 
-cd "$WORKDIR" || exit 4
+if ! cd "$WORKDIR"; then
+  REASON="$WORKDIR could not be entered"
+  OVERALL_RC=4
+  exit "$OVERALL_RC"
+fi
 
 if [ "$RUN_MODE" = "pilot" ] || [ "$RUN_MODE" = "both" ]; then
   if [ "$RUN_MODE" = "both" ]; then
+    phase harnesses
     echo "=== phase 1/2: harnesses"
     timeout "$PHASE_TIMEOUT_MIN"m ./reproduce.sh
     HARNESS_RC=$?
     echo "=== phase 1/2 exit: $HARNESS_RC"
   fi
+  phase pilot
   echo "=== phase: pilot tests"
   timeout "$PHASE_TIMEOUT_MIN"m ./reproduce.sh --pilot
   PILOT_RC=$?
@@ -283,16 +439,19 @@ if [ "$RUN_MODE" = "pilot" ] || [ "$RUN_MODE" = "both" ]; then
 fi
 
 if [ "$RUN_MODE" = "harnesses" ]; then
+  phase harnesses
   echo "=== phase: harnesses"
   timeout "$PHASE_TIMEOUT_MIN"m ./reproduce.sh
   HARNESS_RC=$?
   echo "=== harness exit: $HARNESS_RC"
 fi
 
+phase validate
 echo "=== validate records"
 python3 -m runner validate
 VALIDATE_RC=$?
 
+phase scorecard
 echo "=== rebuild the page"
 python3 -m runner scorecard
 SCORECARD_RC=$?
@@ -305,6 +464,13 @@ if [ "$HARNESS_RC" -ne 0 ] && [ "$HARNESS_RC" -ne 99 ]; then
 fi
 if [ "$PILOT_RC" -ne 0 ] && [ "$PILOT_RC" -ne 99 ]; then
   OVERALL_RC=1
+fi
+
+phase done
+if [ "$OVERALL_RC" -eq 0 ]; then
+  REASON="completed"
+else
+  REASON="one or more phases failed (overall exit $OVERALL_RC)"
 fi
 
 echo "=== scorecard runner: done (overall $OVERALL_RC)"
