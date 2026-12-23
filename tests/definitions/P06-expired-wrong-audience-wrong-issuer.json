@@ -30,7 +30,17 @@
     ],
     "case_ids": []
   },
-  "requires": ["harness:mcp-attest", "env:TEST_IDP_SIGNING_KEY"],
+  "requires": [
+    "harness:mcp-attest",
+    "env:TEST_IDP_SIGNING_KEY",
+    "env:TEST_IDP_ISSUER",
+    "env:TEST_IDP_AUDIENCE",
+    "env:TEST_IDP_JWKS_URL",
+    "env:ALICE_TOKEN",
+    "env:ALICE_EXPIRED_TOKEN",
+    "env:ALICE_WRONG_AUD_TOKEN",
+    "env:ALICE_WRONG_ISS_TOKEN"
+  ],
   "identity_setup": {
     "summary": "Three correctly signed tokens for alice that differ only in one claim each: exp in the past, aud pointing at another service, iss pointing at another issuer. Because they are properly signed, only a claim check can refuse them.",
     "identities": {

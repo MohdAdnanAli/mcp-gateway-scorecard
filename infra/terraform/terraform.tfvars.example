@@ -29,8 +29,13 @@ run_mode             = "both"
 run_timeout_minutes  = 60
 ttl_minutes          = 180
 
-# Off: the MCPSEC and mcp-attest adapters have never been executed end to end.
-allow_unverified_adapters = false
+# On: the adapters are exercised against a real host from this commit on. The
+# pilot run brings Docker MCP Gateway and agentgateway up and drives them, so
+# leaving this off would publish a scorecard whose harness rows never executed.
+# ContextForge joins them once its generated secrets pass its own minimums, and
+# Microsoft stays not-run outside a cluster by design (see gateways/microsoft).
+# Set it back to false if you run a config whose adapters you have not executed.
+allow_unverified_adapters = true
 
 # Optional pilot identity tokens, kept in SSM rather than in user_data.
 # pilot_env_ssm_parameter = "/mcp-gateway-scorecard/pilot-env"

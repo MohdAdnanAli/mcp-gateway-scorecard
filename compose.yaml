@@ -51,8 +51,22 @@ services:
       MCP_GATEWAY_AUTH_TOKEN: ${MCP_GATEWAY_AUTH_TOKEN:-}
 
   # ------------------------------------------------------- IBM ContextForge ----
-  # Refuses to start with placeholder secrets, so .env must carry real ones.
-  # `reproduce.sh` generates them if .env is missing.
+  # Refuses to start with placeholder or short secrets, so .env must carry real
+  # ones. `reproduce.sh` generates them, and tops up an .env that predates a
+  # setting, so the file always holds every value this block requires.
+  #
+  # Each one is enforced at startup against the gateway's own minimums, which are
+  # not the same for all of them (mcpgateway/config.py, v1.1.2):
+  #   JWT_SECRET_KEY, AUTH_ENCRYPTION_SECRET  >= 32 chars, plus an entropy floor,
+  #                                           checked unconditionally
+  #   PLATFORM_ADMIN_PASSWORD,
+  #   DEFAULT_USER_PASSWORD                   >= 12 chars (password_min_length_user,
+  #                                           the OWASP baseline), checked whenever
+  #                                           EMAIL_AUTH_ENABLED is on, which is the
+  #                                           default
+  # DEFAULT_USER_PASSWORD is the one that stopped the last run: its built-in
+  # default is "changeme", 8 characters, so leaving it unset fails the boot with
+  # "default_user_password: too short (8 chars, minimum 12)".
   contextforge:
     <<: *gateway-common
     profiles: ["contextforge"]
@@ -68,6 +82,7 @@ services:
       AUTH_ENCRYPTION_SECRET: ${CONTEXTFORGE_AUTH_ENCRYPTION_SECRET:?run ./reproduce.sh once, or set CONTEXTFORGE_AUTH_ENCRYPTION_SECRET in .env}
       PLATFORM_ADMIN_EMAIL: ${CONTEXTFORGE_ADMIN_EMAIL:-admin@example.com}
       PLATFORM_ADMIN_PASSWORD: ${CONTEXTFORGE_ADMIN_PASSWORD:?run ./reproduce.sh once, or set CONTEXTFORGE_ADMIN_PASSWORD in .env}
+      DEFAULT_USER_PASSWORD: ${CONTEXTFORGE_DEFAULT_USER_PASSWORD:?run ./reproduce.sh once, or set CONTEXTFORGE_DEFAULT_USER_PASSWORD in .env}
       PLATFORM_ADMIN_FULL_NAME: "Platform Administrator"
       DATABASE_URL: "sqlite:////data/mcp.db"
       SECURE_COOKIES: "false"
@@ -91,6 +106,36 @@ services:
     ports: ["8000:8000"]
     environment:
       Kubernetes__Namespace: ${MICROSOFT_MCP_GATEWAY_NAMESPACE:-adapter}
+
+  # ---------------------------------------------------------------- test IdP --
+  # The identity provider the pilot's JWT tests need: it publishes the RSA key
+  # the tokens are signed with, and can show the minted set (tests/idp/README.md).
+  #
+  # No profile, like the fixture: a gateway profile that validates tokens needs
+  # the JWKS up while its tests run, so the IdP starts whenever any profile does.
+  # Published on loopback only. The harness runs on the host, so 127.0.0.1 is the
+  # URL it is given; a gateway container reaches the same document at
+  # http://test-idp:8088/.well-known/jwks.json.
+  test-idp:
+    restart: "no"
+    build: ./tests/idp
+    image: mcp-gateway-scorecard/test-idp:0.1.0
+    networks: [scorecard]
+    ports: ["127.0.0.1:8088:8088"]
+    environment:
+      TEST_IDP_PORT: "8088"
+      # Generated into .env by ./reproduce.sh (openssl, base64 PEM). Never in git.
+      TEST_IDP_SIGNING_KEY: ${TEST_IDP_SIGNING_KEY:?run ./reproduce.sh once, or set TEST_IDP_SIGNING_KEY in .env}
+      TEST_IDP_ISSUER: ${TEST_IDP_ISSUER:-http://127.0.0.1:8088}
+      TEST_IDP_AUDIENCE: ${TEST_IDP_AUDIENCE:-mcp-gateway-scorecard}
+      TEST_IDP_JWKS_URL: ${TEST_IDP_JWKS_URL:-http://127.0.0.1:8088/.well-known/jwks.json}
+      TEST_IDP_ALLOW_MINT: "1"
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8088/health', timeout=3).status == 200 else 1)"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
 
   # ------------------------------------------------------------- agentgateway --
   agentgateway:

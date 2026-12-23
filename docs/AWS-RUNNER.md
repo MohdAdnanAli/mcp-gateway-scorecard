@@ -115,27 +115,44 @@ Both modes end in the same place: `/opt/mcp-gateway-scorecard` with a
 ## What a run does
 
 1. Ubuntu 24.04 boots, cloud-init runs `user_data.sh.tftpl` as root. EC2 rejects
-   user data over 16384 bytes and the rendered bootstrap is about 25 KB, so
-   `main.tf` passes it as `user_data_base64 = base64gzip(...)`: about 8.7 KB
-   gzipped, 7.6 KB of headroom, and cloud-init unpacks gzip user data on first
-   boot.
+   user data over 16384 bytes and the rendered bootstrap is about 31 KB, so
+   `main.tf` passes it as `user_data_base64 = base64gzip(...)`: about 13.9 KB
+   base64-encoded, roughly 2 KB of headroom left, and cloud-init unpacks gzip
+   user data on first boot. That headroom is now the tightest thing about this
+   file: check it before adding to the bootstrap.
 2. It schedules `shutdown -h +<ttl_minutes>` first, before anything else.
 3. It installs Docker CE with the Compose v2 plugin from Docker's apt repo, plus
-   `python3` (3.12 on noble), git and jq. The AWS CLI comes from AWS's own v2 zip
-   rather than apt: Ubuntu 24.04 ships no `awscli` package (22.04 did), and every
-   upload depends on the CLI, so the zip is the primary route and apt is only a
-   fallback.
+   `python3` (3.12 on noble), `python3-venv`, git and jq. The AWS CLI comes from
+   AWS's own v2 zip rather than apt: Ubuntu 24.04 ships no `awscli` package
+   (22.04 did), and every upload depends on the CLI, so the zip is the primary
+   route and apt is only a fallback.
 4. It gets the repo into `/opt/mcp-gateway-scorecard`: by default it downloads
    the archive Terraform uploaded to S3, records its sha256, extracts it and
    locates `reproduce.sh`; with `source_mode = "git"` it clones `repo_url`
    instead.
-5. It runs `./reproduce.sh` (harnesses), then `./reproduce.sh --pilot`, each
+5. It installs the harness. mcp-attest is a PyPI package and Ubuntu 24.04 refuses
+   a bare `pip install` (PEP 668), so it goes into `/opt/mcp-attest-venv` at the
+   version `requirements.txt` pins (1.3.2). The console script is linked into
+   `/usr/local/bin` and the venv's bin is prepended to PATH, because the runner
+   finds the harness with `shutil.which()`. Its version and path go into
+   `status.json`, so a wall of not-run rows carries its own explanation.
+6. It brings up the test IdP and mints the pilot's identities. `./reproduce.sh
+   --env-only` writes the generated secrets into `.env` (the ContextForge ones
+   and the IdP's signing key), `tests/idp/mint.py` signs the identity set into
+   `/opt/idp.env` (mode 0600), the `test-idp` image is built and started, and a
+   minted token is verified against the published JWKS before the run phase. The
+   set is exported into the runner's environment; a variable already set from SSM
+   is kept, so one gateway's own credential can be pinned while the rest is
+   minted. Nothing secret is written under `results/` or printed to the log.
+7. It runs `./reproduce.sh` (harnesses), then `./reproduce.sh --pilot`, each
    under `timeout <run_timeout_minutes>m`. If `pilot_env_ssm_parameter` is set,
-   the pilot identity tokens are pulled from SSM first and sourced.
-6. It runs `python3 -m runner validate` and `python3 -m runner scorecard`.
-7. It writes `run-meta/manifest.json` (instance, host, versions, image digests,
-   exit codes) and `run-meta/status.json`, uploads `results/`, `dist/`, the log
-   and a tarball to S3, then calls `poweroff`.
+   the pilot identity tokens are pulled from SSM first and sourced; the minted
+   set fills in only what that did not provide.
+8. It runs `python3 -m runner validate` and `python3 -m runner scorecard`.
+9. It writes `run-meta/manifest.json` (instance, host, versions, image digests,
+   exit codes) and `run-meta/status.json` (phase reached, exit codes, the
+   installed harness and its version, the IdP's status), uploads `results/`,
+   `dist/`, the log and a tarball to S3, then calls `poweroff`.
 
 `poweroff` plus `instance_initiated_shutdown_behavior = "terminate"` is the
 termination. The instance never has `ec2:TerminateInstances`, so a bug in the
@@ -184,6 +201,8 @@ Notes on the numbers:
 |---|---|---|
 | boot + apt + Docker install | 3-5 min | apt update, ~90 packages |
 | clone + image pulls + `mock-mcp` build | 4-6 min | measured image sizes: `docker/mcp-gateway` 38.5 MB, `mcp-context-forge` 130 MB, `microsoft/mcp-gateway` 106 MB compressed, plus `agentgateway` and a Python base for the fixture |
+| mcp-attest install (venv + wheel) | 20-40 s | one small pure-Python wheel from PyPI |
+| test IdP build + mint + JWKS check | 10-20 s | `python:3.12-slim` base, no pip install, no compile |
 | harness phase (4 gateways x 2 harnesses) | 10-20 min | readiness timeout is 180 s per gateway, harness timeout 900 s per harness; most of this is ContextForge's first start |
 | pilot phase (12 tests x 4 gateways) | 10-25 min | most tests record `not-run` without identity tokens and finish fast; the ones that run dominate |
 | validate + scorecard + upload | 1-2 min | |

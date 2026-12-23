@@ -44,7 +44,16 @@
     ],
     "case_ids": []
   },
-  "requires": ["harness:mcp-attest", "env:TEST_IDP_SIGNING_KEY"],
+  "requires": [
+    "harness:mcp-attest",
+    "env:TEST_IDP_SIGNING_KEY",
+    "env:TEST_IDP_ISSUER",
+    "env:TEST_IDP_AUDIENCE",
+    "env:TEST_IDP_JWKS_URL",
+    "env:ALICE_TOKEN",
+    "env:ALICE_TAMPERED_TOKEN",
+    "env:ALICE_ALG_NONE_TOKEN"
+  ],
   "identity_setup": {
     "summary": "A token minted by the test IdP for alice, then mutated twice: once with the signature bytes changed, once re-headered with alg:none and the signature removed. Both keep alice's claims, so a gateway that skips verification accepts them.",
     "identities": {

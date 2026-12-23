@@ -79,7 +79,8 @@ Specifically:
 | mcp-attest adapter | Flags from the upstream README; never executed. Gated off. | See `runner/adapters/mcp_attest.py` TODO |
 | Per-gateway MCP paths | `/mcp` and `/sse` taken from docs; marked TODO in `runner/gateways.py` | Confirm against each pinned version |
 | Microsoft MCP Gateway | Port corrected to 8000 (the port `Program.cs` binds). Kubernetes-native, so the Compose profile still cannot serve; the row now records the cluster exception instead of a port timeout | A kind cluster, or accept the row as `not-run` with that exception attached |
-| Pilot tests (12) | Written and wired; **never executed**. `tests list` prints what each needs. | A Docker host, mcp-attest, per-gateway identity tokens, a test IdP |
+| Pilot tests (12) | Written and wired; **no run has yet produced a pass/fail row**. The bootstrap now installs mcp-attest and mints the identity set, and `tests list` prints what each test still needs. | A Docker host, plus `SCORECARD_BREAK_CMD`/`RESTORE_CMD` for P08 |
+| Test IdP (`tests/idp`) | RS256 mint and JWKS, standard library only. The tokens were verified with PyJWT 2.3.0 against the published JWKS, and each negative variant fails for its intended reason. The compose service itself has not been started. | `docker compose build test-idp` on a Docker host |
 | P08 fail-closed script | Exercised against stub gateways for every verdict path; never against a real gateway | A gateway plus a breakable dependency |
 | P11 encoded bypass | Script written and exercised against stub gateways; never against a real gateway | A gateway whose policy denies a tool and an object |
 | P12 delegation monotonicity | Script exercised; N/A for three of four gateways by design | A gateway with a token-chain story |
@@ -121,6 +122,7 @@ runner/
   scorecard_build.py             inlines results into one HTML file
 schema/results.schema.json       the record contract
 tests/                           the twelve pilot tests: definitions, schema, scripts
+tests/idp/                       test identity provider: RS256 mint, JWKS, negative variants
 results/                         empty except one not-run example row
 scorecard/index.html             standalone page (fetches results/index.json)
 scorecard/ScorecardMatrix.tsx    drop-in component for Next.js

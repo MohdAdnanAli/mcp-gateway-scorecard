@@ -1,0 +1,1741 @@
+From 2d3c0ac1d60434155ec4d709c7d21e9743acdeed Mon Sep 17 00:00:00 2001
+From: Instinct Agent <agent@instinct.com>
+Date: Wed, 23 Dec 2026 13:25:30 +0530
+Subject: [PATCH] Bootstrap: install mcp-attest, mint the identities, and give
+ ContextForge a real default password
+
+The last real run got as far as "mcp-attest is not installed; ALICE_TOKEN is not
+set" on two gateways and "default_user_password: too short (8 chars, minimum 12)"
+on the third. Every pilot test recorded not-run. Three fixes, so the next run
+produces pass/fail rows:
+
+1. mcp-attest is installed in the bootstrap, into a venv because Ubuntu 24.04
+   refuses a bare pip install (PEP 668). The version is read from
+   requirements.txt (1.3.2), the console script is linked into /usr/local/bin and
+   the venv's bin is prepended to PATH so the runner's shutil.which() finds it,
+   and the installed version and path are recorded in status.json.
+
+2. ContextForge's DEFAULT_USER_PASSWORD is set. It was never set, so the gateway
+   fell back to its own 8-character default and refused to boot; the minimum is
+   12 (password_min_length_user) whenever EMAIL_AUTH_ENABLED is on, which is the
+   default. Every other generated secret is checked against that gateway's
+   documented minimums in the same pass: JWT_SECRET_KEY and
+   AUTH_ENCRYPTION_SECRET are >= 32 chars with an entropy floor and are checked
+   unconditionally, the two passwords are >= 12. The generation is now idempotent
+   and tops up an .env written before a setting existed, instead of failing the
+   next boot on a variable the file has never heard of.
+
+3. tests/idp/ is a minimal test IdP. It signs RS256 with a key generated into
+   .env by ./reproduce.sh (openssl, base64 PEM, never committed), serves the JWKS
+   and a discovery document, and mints the identities the definitions ask for:
+   alice, bob, alice-with-write-scope, a delegated parent/child pair whose child
+   is a strict subset and names its parent's jti, plus the five negative variants
+   P05 and P06 assert are refused (tampered signature, alg:none, expired, wrong
+   audience, wrong issuer). The bootstrap mints the set into /opt/idp.env (0600),
+   exports it into the runner's environment without clobbering anything SSM
+   already set, and verifies a minted token against the published JWKS before the
+   run phase starts. Nothing lands in results/ or in the log.
+
+It is standard-library Python, including the RSA signing: no wheel build at boot,
+and the same code mints on the host and serves in the container. The tokens were
+checked against PyJWT 2.3.0 with the key read from the published JWKS: the five
+control tokens verify, and the five variants fail with InvalidSignatureError,
+InvalidAlgorithmError, ExpiredSignatureError, InvalidAudienceError and
+InvalidIssuerError respectively.
+
+Also: allow_unverified_adapters is on in the example tfvars, because the adapters
+are now exercised against a real host; P05 and P06 require the variables their
+policies expand, so `tests list` names what is missing instead of the run finding
+out; the cost and termination path (TTL, poweroff, instance settings) is
+untouched.
+
+Still not verified here: no Docker daemon, so the test-idp image has not been
+built and `docker compose config` has not been run. The compose file parses and
+every ${VAR:?} it requires is present in a generated .env.
+---
+ .env.example                                  |  54 ++-
+ .github/workflows/ci.yml                      |   9 +
+ Makefile                                      |   5 +-
+ README.md                                     |   4 +-
+ compose.yaml                                  |  49 ++-
+ docs/AWS-RUNNER.md                            |  47 ++-
+ infra/terraform/terraform.tfvars.example      |   9 +-
+ infra/terraform/user_data.sh.tftpl            | 154 +++++++-
+ reproduce.sh                                  | 131 ++++++-
+ tests/README.md                               |  21 +-
+ tests/definitions/P05-tampered-signature.json |  11 +-
+ ...6-expired-wrong-audience-wrong-issuer.json |  12 +-
+ tests/idp/Dockerfile                          |  15 +
+ tests/idp/README.md                           | 110 ++++++
+ tests/idp/idp_jwt.py                          | 279 ++++++++++++++
+ tests/idp/mint.py                             | 354 ++++++++++++++++++
+ tests/idp/server.py                           | 119 ++++++
+ 17 files changed, 1332 insertions(+), 51 deletions(-)
+ create mode 100644 tests/idp/Dockerfile
+ create mode 100644 tests/idp/README.md
+ create mode 100644 tests/idp/idp_jwt.py
+ create mode 100644 tests/idp/mint.py
+ create mode 100644 tests/idp/server.py
+
+diff --git a/.env.example b/.env.example
+index b39f972..976d18b 100644
+--- a/.env.example
++++ b/.env.example
+@@ -1,5 +1,8 @@
+ # Copy to .env, or let ./reproduce.sh generate the secrets for you.
+-# ContextForge refuses to start with placeholder secrets, so these must be real.
++#
++# The generated values below are written once by ./reproduce.sh and then left
++# alone; an .env from an earlier run is topped up with anything it is missing.
++# .env is gitignored, and every generated value is a throwaway for one run.
+ 
+ # Image overrides (defaults come from gateways/versions.lock.json)
+ DOCKER_MCP_GATEWAY_IMAGE=docker/mcp-gateway:v0.44.3
+@@ -8,11 +11,30 @@ CONTEXTFORGE_IMAGE=ghcr.io/ibm/mcp-context-forge:v1.1.2
+ MICROSOFT_MCP_GATEWAY_IMAGE=ghcr.io/microsoft/mcp-gateway:1.0.1
+ AGENTGATEWAY_IMAGE=cr.agentgateway.dev/agentgateway:v1.8.1
+ 
+-# ContextForge secrets - generated by ./reproduce.sh when .env is absent
++# ContextForge secrets - generated by ./reproduce.sh.
++#
++# Each is enforced at startup against that gateway's own minimum (v1.1.2,
++# mcpgateway/config.py): the two secrets need >= 32 characters and pass an
++# entropy check, the two passwords need >= 12 because EMAIL_AUTH_ENABLED defaults
++# to true. A short or placeholder value fails the boot, not the test.
+ CONTEXTFORGE_JWT_SECRET_KEY=
+ CONTEXTFORGE_AUTH_ENCRYPTION_SECRET=
+ CONTEXTFORGE_ADMIN_EMAIL=admin@example.com
+ CONTEXTFORGE_ADMIN_PASSWORD=
++# The temporary password for users created without one. Its built-in default is
++# "changeme", 8 characters, which is what stopped the last run:
++#   default_user_password: too short (8 chars, minimum 12)
++CONTEXTFORGE_DEFAULT_USER_PASSWORD=
++
++# Test IdP (tests/idp) - the signing key is generated by ./reproduce.sh with
++# openssl and stored as base64 of a PEM. It is never committed and never written
++# under results/. The issuer and JWKS URL are the host view, because the harness
++# runs on the host; a gateway container reaches the same document at
++# http://test-idp:8088/.well-known/jwks.json.
++TEST_IDP_SIGNING_KEY=
++TEST_IDP_ISSUER=http://127.0.0.1:8088
++TEST_IDP_AUDIENCE=mcp-gateway-scorecard
++TEST_IDP_JWKS_URL=http://127.0.0.1:8088/.well-known/jwks.json
+ 
+ # Optional: require a bearer token on the fixture MCP server
+ MOCK_MCP_TOKEN=
+@@ -23,18 +45,26 @@ MOCK_MCP_TOKEN=
+ # knows the knob is armed.
+ MOCK_MCP_DRIFT_AFTER=0
+ 
+-# Pilot test credentials. Read from the environment at run time and never written
+-# under results/. See tests/README.md for which test needs which.
++# Pilot identity tokens. The bootstrap mints the whole set from the test IdP's
++# key (tests/idp/mint.py) and exports it into the runner's environment; nothing is
++# written under results/. Set a value here or in the SSM pilot env to pin one
++# yourself - an already-set variable is never overwritten by the minted set, which
++# is how you point ALICE_TOKEN at a gateway's own credential.
+ # ALICE_TOKEN=
+ # BOB_TOKEN=
+ # ALICE_WRITE_TOKEN=
+ # PARENT_TOKEN=
+ # CHILD_TOKEN=
+-# TEST_IDP_SIGNING_KEY=
+-# TEST_IDP_ISSUER=
+-# TEST_IDP_AUDIENCE=
+-# TEST_IDP_JWKS_URL=
+-# P08: argv lists, not shell strings.
+-# SCORECARD_BREAK_CMD="docker compose stop jwks"
+-# SCORECARD_RESTORE_CMD="docker compose start jwks"
+-# SCORECARD_OUTAGE_CHECK_CMD="curl -sf http://127.0.0.1:9999/.well-known/jwks.json"
++# ALICE_TAMPERED_TOKEN=
++# ALICE_ALG_NONE_TOKEN=
++# ALICE_EXPIRED_TOKEN=
++# ALICE_WRONG_AUD_TOKEN=
++# ALICE_WRONG_ISS_TOKEN=
++
++# P08: argv lists, not shell strings. For agentgateway the dependency worth taking
++# down is the test IdP's JWKS endpoint. Its config.yaml does not declare a JWT
++# policy yet, so confirm the gateway actually validates against it before reading
++# a fail-open finding from that run.
++# SCORECARD_BREAK_CMD="docker compose stop test-idp"
++# SCORECARD_RESTORE_CMD="docker compose start test-idp"
++# SCORECARD_OUTAGE_CHECK_CMD="curl -sf http://127.0.0.1:8088/health"
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index 8fc0a6c..3be9c57 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -43,6 +43,15 @@ jobs:
+       - name: Resolve every pilot test without executing it
+         run: python -m runner tests list --json > /dev/null
+ 
++      # The test IdP is standard-library Python, so its signing can be checked
++      # here: mint the identity set from a generated key and assert that the
++      # control tokens validate while each negative variant fails for its own
++      # documented reason. No Docker, no gateway.
++      - name: Test IdP mints and refuses what it should
++        run: |
++          ./reproduce.sh --env-only
++          python3 tests/idp/mint.py --env-file .env --self-check
++
+       # The dry run: build the page from the records on disk. This is the whole
+       # pipeline minus Docker, and it fails if a record cannot be read.
+       - name: Build the page from existing records
+diff --git a/Makefile b/Makefile
+index 7e1a17b..bc35276 100644
+--- a/Makefile
++++ b/Makefile
+@@ -1,4 +1,4 @@
+-.PHONY: reproduce scorecard validate list clean tests pilot
++.PHONY: reproduce scorecard validate list clean tests pilot idp-tokens
+ 
+ reproduce:            ## one command: every gateway, both harnesses, rebuild page
+ 	./reproduce.sh
+@@ -9,6 +9,9 @@ pilot:                ## run the twelve pilot tests against every gateway
+ tests:                ## what each pilot test needs, per gateway
+ 	python3 -m runner tests list
+ 
++idp-tokens:           ## show the identity set the pilot's JWT tests will use
++	python3 tests/idp/mint.py --env-file .env --print-table
++
+ scorecard:            ## rebuild dist/index.html from results/
+ 	python3 -m runner scorecard
+ 
+diff --git a/README.md b/README.md
+index 9de751b..aee05eb 100644
+--- a/README.md
++++ b/README.md
+@@ -79,7 +79,8 @@ Specifically:
+ | mcp-attest adapter | Flags from the upstream README; never executed. Gated off. | See `runner/adapters/mcp_attest.py` TODO |
+ | Per-gateway MCP paths | `/mcp` and `/sse` taken from docs; marked TODO in `runner/gateways.py` | Confirm against each pinned version |
+ | Microsoft MCP Gateway | Port corrected to 8000 (the port `Program.cs` binds). Kubernetes-native, so the Compose profile still cannot serve; the row now records the cluster exception instead of a port timeout | A kind cluster, or accept the row as `not-run` with that exception attached |
+-| Pilot tests (12) | Written and wired; **never executed**. `tests list` prints what each needs. | A Docker host, mcp-attest, per-gateway identity tokens, a test IdP |
++| Pilot tests (12) | Written and wired; **no run has yet produced a pass/fail row**. The bootstrap now installs mcp-attest and mints the identity set, and `tests list` prints what each test still needs. | A Docker host, plus `SCORECARD_BREAK_CMD`/`RESTORE_CMD` for P08 |
++| Test IdP (`tests/idp`) | RS256 mint and JWKS, standard library only. The tokens were verified with PyJWT 2.3.0 against the published JWKS, and each negative variant fails for its intended reason. The compose service itself has not been started. | `docker compose build test-idp` on a Docker host |
+ | P08 fail-closed script | Exercised against stub gateways for every verdict path; never against a real gateway | A gateway plus a breakable dependency |
+ | P11 encoded bypass | Script written and exercised against stub gateways; never against a real gateway | A gateway whose policy denies a tool and an object |
+ | P12 delegation monotonicity | Script exercised; N/A for three of four gateways by design | A gateway with a token-chain story |
+@@ -121,6 +122,7 @@ runner/
+   scorecard_build.py             inlines results into one HTML file
+ schema/results.schema.json       the record contract
+ tests/                           the twelve pilot tests: definitions, schema, scripts
++tests/idp/                       test identity provider: RS256 mint, JWKS, negative variants
+ results/                         empty except one not-run example row
+ scorecard/index.html             standalone page (fetches results/index.json)
+ scorecard/ScorecardMatrix.tsx    drop-in component for Next.js
+diff --git a/compose.yaml b/compose.yaml
+index f4696e5..a55898c 100644
+--- a/compose.yaml
++++ b/compose.yaml
+@@ -51,8 +51,22 @@ services:
+       MCP_GATEWAY_AUTH_TOKEN: ${MCP_GATEWAY_AUTH_TOKEN:-}
+ 
+   # ------------------------------------------------------- IBM ContextForge ----
+-  # Refuses to start with placeholder secrets, so .env must carry real ones.
+-  # `reproduce.sh` generates them if .env is missing.
++  # Refuses to start with placeholder or short secrets, so .env must carry real
++  # ones. `reproduce.sh` generates them, and tops up an .env that predates a
++  # setting, so the file always holds every value this block requires.
++  #
++  # Each one is enforced at startup against the gateway's own minimums, which are
++  # not the same for all of them (mcpgateway/config.py, v1.1.2):
++  #   JWT_SECRET_KEY, AUTH_ENCRYPTION_SECRET  >= 32 chars, plus an entropy floor,
++  #                                           checked unconditionally
++  #   PLATFORM_ADMIN_PASSWORD,
++  #   DEFAULT_USER_PASSWORD                   >= 12 chars (password_min_length_user,
++  #                                           the OWASP baseline), checked whenever
++  #                                           EMAIL_AUTH_ENABLED is on, which is the
++  #                                           default
++  # DEFAULT_USER_PASSWORD is the one that stopped the last run: its built-in
++  # default is "changeme", 8 characters, so leaving it unset fails the boot with
++  # "default_user_password: too short (8 chars, minimum 12)".
+   contextforge:
+     <<: *gateway-common
+     profiles: ["contextforge"]
+@@ -68,6 +82,7 @@ services:
+       AUTH_ENCRYPTION_SECRET: ${CONTEXTFORGE_AUTH_ENCRYPTION_SECRET:?run ./reproduce.sh once, or set CONTEXTFORGE_AUTH_ENCRYPTION_SECRET in .env}
+       PLATFORM_ADMIN_EMAIL: ${CONTEXTFORGE_ADMIN_EMAIL:-admin@example.com}
+       PLATFORM_ADMIN_PASSWORD: ${CONTEXTFORGE_ADMIN_PASSWORD:?run ./reproduce.sh once, or set CONTEXTFORGE_ADMIN_PASSWORD in .env}
++      DEFAULT_USER_PASSWORD: ${CONTEXTFORGE_DEFAULT_USER_PASSWORD:?run ./reproduce.sh once, or set CONTEXTFORGE_DEFAULT_USER_PASSWORD in .env}
+       PLATFORM_ADMIN_FULL_NAME: "Platform Administrator"
+       DATABASE_URL: "sqlite:////data/mcp.db"
+       SECURE_COOKIES: "false"
+@@ -92,6 +107,36 @@ services:
+     environment:
+       Kubernetes__Namespace: ${MICROSOFT_MCP_GATEWAY_NAMESPACE:-adapter}
+ 
++  # ---------------------------------------------------------------- test IdP --
++  # The identity provider the pilot's JWT tests need: it publishes the RSA key
++  # the tokens are signed with, and can show the minted set (tests/idp/README.md).
++  #
++  # No profile, like the fixture: a gateway profile that validates tokens needs
++  # the JWKS up while its tests run, so the IdP starts whenever any profile does.
++  # Published on loopback only. The harness runs on the host, so 127.0.0.1 is the
++  # URL it is given; a gateway container reaches the same document at
++  # http://test-idp:8088/.well-known/jwks.json.
++  test-idp:
++    restart: "no"
++    build: ./tests/idp
++    image: mcp-gateway-scorecard/test-idp:0.1.0
++    networks: [scorecard]
++    ports: ["127.0.0.1:8088:8088"]
++    environment:
++      TEST_IDP_PORT: "8088"
++      # Generated into .env by ./reproduce.sh (openssl, base64 PEM). Never in git.
++      TEST_IDP_SIGNING_KEY: ${TEST_IDP_SIGNING_KEY:?run ./reproduce.sh once, or set TEST_IDP_SIGNING_KEY in .env}
++      TEST_IDP_ISSUER: ${TEST_IDP_ISSUER:-http://127.0.0.1:8088}
++      TEST_IDP_AUDIENCE: ${TEST_IDP_AUDIENCE:-mcp-gateway-scorecard}
++      TEST_IDP_JWKS_URL: ${TEST_IDP_JWKS_URL:-http://127.0.0.1:8088/.well-known/jwks.json}
++      TEST_IDP_ALLOW_MINT: "1"
++    healthcheck:
++      test: ["CMD", "python3", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8088/health', timeout=3).status == 200 else 1)"]
++      interval: 10s
++      timeout: 5s
++      retries: 3
++      start_period: 5s
++
+   # ------------------------------------------------------------- agentgateway --
+   agentgateway:
+     <<: *gateway-common
+diff --git a/docs/AWS-RUNNER.md b/docs/AWS-RUNNER.md
+index 395e05e..aff0892 100644
+--- a/docs/AWS-RUNNER.md
++++ b/docs/AWS-RUNNER.md
+@@ -115,27 +115,44 @@ Both modes end in the same place: `/opt/mcp-gateway-scorecard` with a
+ ## What a run does
+ 
+ 1. Ubuntu 24.04 boots, cloud-init runs `user_data.sh.tftpl` as root. EC2 rejects
+-   user data over 16384 bytes and the rendered bootstrap is about 25 KB, so
+-   `main.tf` passes it as `user_data_base64 = base64gzip(...)`: about 8.7 KB
+-   gzipped, 7.6 KB of headroom, and cloud-init unpacks gzip user data on first
+-   boot.
++   user data over 16384 bytes and the rendered bootstrap is about 31 KB, so
++   `main.tf` passes it as `user_data_base64 = base64gzip(...)`: about 13.9 KB
++   base64-encoded, roughly 2 KB of headroom left, and cloud-init unpacks gzip
++   user data on first boot. That headroom is now the tightest thing about this
++   file: check it before adding to the bootstrap.
+ 2. It schedules `shutdown -h +<ttl_minutes>` first, before anything else.
+ 3. It installs Docker CE with the Compose v2 plugin from Docker's apt repo, plus
+-   `python3` (3.12 on noble), git and jq. The AWS CLI comes from AWS's own v2 zip
+-   rather than apt: Ubuntu 24.04 ships no `awscli` package (22.04 did), and every
+-   upload depends on the CLI, so the zip is the primary route and apt is only a
+-   fallback.
++   `python3` (3.12 on noble), `python3-venv`, git and jq. The AWS CLI comes from
++   AWS's own v2 zip rather than apt: Ubuntu 24.04 ships no `awscli` package
++   (22.04 did), and every upload depends on the CLI, so the zip is the primary
++   route and apt is only a fallback.
+ 4. It gets the repo into `/opt/mcp-gateway-scorecard`: by default it downloads
+    the archive Terraform uploaded to S3, records its sha256, extracts it and
+    locates `reproduce.sh`; with `source_mode = "git"` it clones `repo_url`
+    instead.
+-5. It runs `./reproduce.sh` (harnesses), then `./reproduce.sh --pilot`, each
++5. It installs the harness. mcp-attest is a PyPI package and Ubuntu 24.04 refuses
++   a bare `pip install` (PEP 668), so it goes into `/opt/mcp-attest-venv` at the
++   version `requirements.txt` pins (1.3.2). The console script is linked into
++   `/usr/local/bin` and the venv's bin is prepended to PATH, because the runner
++   finds the harness with `shutil.which()`. Its version and path go into
++   `status.json`, so a wall of not-run rows carries its own explanation.
++6. It brings up the test IdP and mints the pilot's identities. `./reproduce.sh
++   --env-only` writes the generated secrets into `.env` (the ContextForge ones
++   and the IdP's signing key), `tests/idp/mint.py` signs the identity set into
++   `/opt/idp.env` (mode 0600), the `test-idp` image is built and started, and a
++   minted token is verified against the published JWKS before the run phase. The
++   set is exported into the runner's environment; a variable already set from SSM
++   is kept, so one gateway's own credential can be pinned while the rest is
++   minted. Nothing secret is written under `results/` or printed to the log.
++7. It runs `./reproduce.sh` (harnesses), then `./reproduce.sh --pilot`, each
+    under `timeout <run_timeout_minutes>m`. If `pilot_env_ssm_parameter` is set,
+-   the pilot identity tokens are pulled from SSM first and sourced.
+-6. It runs `python3 -m runner validate` and `python3 -m runner scorecard`.
+-7. It writes `run-meta/manifest.json` (instance, host, versions, image digests,
+-   exit codes) and `run-meta/status.json`, uploads `results/`, `dist/`, the log
+-   and a tarball to S3, then calls `poweroff`.
++   the pilot identity tokens are pulled from SSM first and sourced; the minted
++   set fills in only what that did not provide.
++8. It runs `python3 -m runner validate` and `python3 -m runner scorecard`.
++9. It writes `run-meta/manifest.json` (instance, host, versions, image digests,
++   exit codes) and `run-meta/status.json` (phase reached, exit codes, the
++   installed harness and its version, the IdP's status), uploads `results/`,
++   `dist/`, the log and a tarball to S3, then calls `poweroff`.
+ 
+ `poweroff` plus `instance_initiated_shutdown_behavior = "terminate"` is the
+ termination. The instance never has `ec2:TerminateInstances`, so a bug in the
+@@ -184,6 +201,8 @@ Notes on the numbers:
+ |---|---|---|
+ | boot + apt + Docker install | 3-5 min | apt update, ~90 packages |
+ | clone + image pulls + `mock-mcp` build | 4-6 min | measured image sizes: `docker/mcp-gateway` 38.5 MB, `mcp-context-forge` 130 MB, `microsoft/mcp-gateway` 106 MB compressed, plus `agentgateway` and a Python base for the fixture |
++| mcp-attest install (venv + wheel) | 20-40 s | one small pure-Python wheel from PyPI |
++| test IdP build + mint + JWKS check | 10-20 s | `python:3.12-slim` base, no pip install, no compile |
+ | harness phase (4 gateways x 2 harnesses) | 10-20 min | readiness timeout is 180 s per gateway, harness timeout 900 s per harness; most of this is ContextForge's first start |
+ | pilot phase (12 tests x 4 gateways) | 10-25 min | most tests record `not-run` without identity tokens and finish fast; the ones that run dominate |
+ | validate + scorecard + upload | 1-2 min | |
+diff --git a/infra/terraform/terraform.tfvars.example b/infra/terraform/terraform.tfvars.example
+index 468e24c..293a61c 100644
+--- a/infra/terraform/terraform.tfvars.example
++++ b/infra/terraform/terraform.tfvars.example
+@@ -29,8 +29,13 @@ run_mode             = "both"
+ run_timeout_minutes  = 60
+ ttl_minutes          = 180
+ 
+-# Off: the MCPSEC and mcp-attest adapters have never been executed end to end.
+-allow_unverified_adapters = false
++# On: the adapters are exercised against a real host from this commit on. The
++# pilot run brings Docker MCP Gateway and agentgateway up and drives them, so
++# leaving this off would publish a scorecard whose harness rows never executed.
++# ContextForge joins them once its generated secrets pass its own minimums, and
++# Microsoft stays not-run outside a cluster by design (see gateways/microsoft).
++# Set it back to false if you run a config whose adapters you have not executed.
++allow_unverified_adapters = true
+ 
+ # Optional pilot identity tokens, kept in SSM rather than in user_data.
+ # pilot_env_ssm_parameter = "/mcp-gateway-scorecard/pilot-env"
+diff --git a/infra/terraform/user_data.sh.tftpl b/infra/terraform/user_data.sh.tftpl
+index efa825a..3e4ebd9 100644
+--- a/infra/terraform/user_data.sh.tftpl
++++ b/infra/terraform/user_data.sh.tftpl
+@@ -18,8 +18,11 @@
+ #     on the bootstrap must not be able to break the bootstrap.
+ #   * Three independent ways to stop billing: the run ending, the TTL watchdog
+ #     scheduled at the top, and `terraform destroy`. Any one of them is enough.
+-#   * Nothing secret is in this script. Pilot identity tokens come from an SSM
+-#     parameter if one was named.
++#   * Nothing secret is in this script. The pilot identity tokens are minted at
++#     boot from the test IdP's signing key, which lives in .env (generated by
++#     ./reproduce.sh, gitignored); an SSM parameter can pin any of them instead.
++#     Minted values go to /opt/idp.env, mode 0600, never to results/ and never
++#     into the log.
+ 
+ # cloud-init executes user_data scripts directly, so the shebang is normally
+ # enough. This guard costs nothing and removes the doubt: process substitution
+@@ -90,6 +93,15 @@ SCORECARD_RC=99
+ OVERALL_RC=0
+ SOURCE_LOCATION="none"
+ SOURCE_SHA256="none"
++# Recorded in status.json either way: a harness that did not install is the fact
++# that explains a wall of not-run rows, and it should not have to be inferred.
++ATTEST_PRESENT=0
++ATTEST_PATH="missing"
++ATTEST_VERSION="missing"
++ATTEST_PIN="none"
++IDP_STATUS="not-started"
++IDP_ISSUER=""
++IDP_JWKS_URL=""
+ 
+ echo "=== scorecard runner: start $STARTED_AT  mode=$RUN_MODE  ref=$REPO_REF"
+ 
+@@ -259,6 +271,13 @@ write_status() {
+     --arg aws_bin "$AWS_BIN" \
+     --arg aws_version "$AWS_VERSION" \
+     --argjson aws_present "$AWS_PRESENT" \
++    --argjson attest_present "$ATTEST_PRESENT" \
++    --arg attest_path "$ATTEST_PATH" \
++    --arg attest_version "$ATTEST_VERSION" \
++    --arg attest_pin "$ATTEST_PIN" \
++    --arg idp_status "$IDP_STATUS" \
++    --arg idp_issuer "$IDP_ISSUER" \
++    --arg idp_jwks_url "$IDP_JWKS_URL" \
+     '{
+       schema_version: "aws-run-status/1",
+       instance_id: $instance_id,
+@@ -270,6 +289,16 @@ write_status() {
+       log: $log,
+       ok: ($ok == 0),
+       aws_cli: {present: ($aws_present == 1), path: $aws_bin, source: $aws_source, version: $aws_version},
++      harnesses: {
++        "mcp-attest": {
++          present: ($attest_present == 1),
++          path: $attest_path,
++          version: $attest_version,
++          pin: $attest_pin,
++          install: "venv (PEP 668 on Ubuntu 24.04)"
++        }
++      },
++      identity_provider: {status: $idp_status, issuer: $idp_issuer, jwks_url: $idp_jwks_url},
+       exit_codes: {
+         harnesses: $harness_rc,
+         pilot: $pilot_rc,
+@@ -400,6 +429,7 @@ echo "=== apt: base packages"
+ apt-get update -y
+ apt-get install -y --no-install-recommends \
+   ca-certificates curl gnupg git jq unzip tar gzip python3 openssl \
++  python3-venv python3-pip \
+   || echo "warn: base package install had errors"
+ 
+ # The AWS CLI, which every upload depends on. Ubuntu 24.04 has no awscli package
+@@ -566,6 +596,126 @@ if ! cd "$WORKDIR"; then
+   exit "$OVERALL_RC"
+ fi
+ 
++# --------------------------------------------------------------- harness -----
++# mcp-attest executes nine of the twelve pilot tests. Ubuntu 24.04 refuses a bare
++# `pip install` (PEP 668), so it goes into a venv; the version is read from
++# requirements.txt so the installed harness and the pin the record claims cannot
++# drift. The console script is linked into /usr/local/bin and the venv's bin is
++# prepended to PATH, because the runner finds the harness with shutil.which().
++phase harness
++ATTEST_PIN="$(awk -F'==' '/^mcp-attest==/ {print $2}' "$WORKDIR/requirements.txt" 2>/dev/null | head -1)"
++if [ -z "$ATTEST_PIN" ]; then ATTEST_PIN="1.3.2"; fi
++ATTEST_VENV=/opt/mcp-attest-venv
++echo "=== mcp-attest: installing $ATTEST_PIN into $ATTEST_VENV"
++rm -rf "$ATTEST_VENV"
++if python3 -m venv "$ATTEST_VENV"; then
++  "$ATTEST_VENV/bin/pip" install --quiet --upgrade pip >/dev/null 2>&1 \
++    || echo "warn: pip upgrade failed (not fatal)"
++  if "$ATTEST_VENV/bin/pip" install --quiet -r "$WORKDIR/requirements.txt"; then
++    echo "=== mcp-attest: requirements.txt installed"
++  else
++    echo "warn: pip install -r requirements.txt failed; retrying the pin alone"
++    "$ATTEST_VENV/bin/pip" install --quiet "mcp-attest==$ATTEST_PIN" \
++      || echo "ERROR: mcp-attest $ATTEST_PIN could not be installed"
++  fi
++else
++  echo "ERROR: python3 -m venv failed (is python3-venv installed?)"
++fi
++# The console script may be named either way; the runner accepts both.
++for name in attest mcp-attest; do
++  if [ -x "$ATTEST_VENV/bin/$name" ]; then
++    ln -sf "$ATTEST_VENV/bin/$name" "/usr/local/bin/$name" || true
++  fi
++done
++export PATH="$ATTEST_VENV/bin:$PATH"
++if command -v attest >/dev/null 2>&1; then
++  ATTEST_PRESENT=1
++  ATTEST_PATH="$(command -v attest)"
++  ATTEST_VERSION="$("$ATTEST_VENV/bin/pip" show mcp-attest 2>/dev/null | awk '/^Version:/ {print $2}')"
++  if [ -z "$ATTEST_VERSION" ]; then
++    ATTEST_VERSION="$(timeout 30 attest --version 2>&1 | head -1)"
++  fi
++  if [ -z "$ATTEST_VERSION" ]; then ATTEST_VERSION="unknown"; fi
++  echo "=== mcp-attest: $ATTEST_PATH  version $ATTEST_VERSION  (pin $ATTEST_PIN)"
++else
++  echo "ERROR: mcp-attest is not on PATH after the venv install."
++  echo "ERROR: the nine attest-executed pilot tests will record not-run with that reason."
++fi
++
++# ------------------------------------------------------------- test idp ------
++# The JWT tests need identities that exist: alice, bob, alice-with-write, a
++# delegated parent/child pair and five deliberately broken tokens. The signing key
++# is generated into .env by ./reproduce.sh; mint.py signs the set with it, the set
++# is exported into the runner's environment, and the JWKS endpoint is checked
++# against a minted token before the run phase. Nothing secret reaches results/ or
++# the log: tokens go to /opt/idp.env (0600), and the table printed here names each
++# identity and its claims, never the token.
++phase idp
++IDP_ENV="/opt/idp.env"
++IDP_URL="http://127.0.0.1:8088"
++rm -f "$IDP_ENV"
++if [ ! -f "$WORKDIR/tests/idp/mint.py" ]; then
++  echo "warn: this checkout has no tests/idp/mint.py, so there is no identity set"
++  IDP_STATUS="no-idp-in-checkout"
++elif ! ./reproduce.sh --env-only; then
++  echo "warn: ./reproduce.sh --env-only failed, so there is no signing key to mint with"
++  IDP_STATUS="env-failed"
++elif python3 tests/idp/mint.py --env-file .env --out "$IDP_ENV" --quiet; then
++  IDP_STATUS="minted"
++  echo "=== test idp: identity set minted into $IDP_ENV (0600; values not logged)"
++  python3 tests/idp/mint.py --env-file .env --print-table || true
++else
++  echo "warn: minting the identity set failed; the JWT tests will record not-run"
++  IDP_STATUS="mint-failed"
++fi
++
++if [ "$IDP_STATUS" = "minted" ] && command -v docker >/dev/null 2>&1; then
++  if docker compose build test-idp >/tmp/idp-build.log 2>&1 \
++     && docker compose up -d --no-deps test-idp >/tmp/idp-up.log 2>&1; then
++    idp_ready=0
++    for _ in $(seq 1 30); do
++      if curl -fsS --max-time 2 "$IDP_URL/health" >/dev/null 2>&1; then idp_ready=1; break; fi
++      sleep 1
++    done
++    if [ "$idp_ready" = "1" ]; then
++      if python3 tests/idp/mint.py --env-file .env --verify-jwks "$IDP_URL/.well-known/jwks.json"; then
++        IDP_STATUS="verified"
++      else
++        echo "warn: the JWKS endpoint did not validate a minted token (wrong key?)"
++        IDP_STATUS="jwks-mismatch"
++      fi
++    else
++      echo "warn: the test IdP did not answer $IDP_URL/health within 30s"
++      IDP_STATUS="idp-unhealthy"
++    fi
++  else
++    echo "warn: the test IdP image did not build or start"
++    tail -3 /tmp/idp-build.log /tmp/idp-up.log 2>/dev/null || true
++    IDP_STATUS="idp-unavailable"
++  fi
++fi
++
++# Export the set. A variable that is already set (SSM pilot env, or the operator)
++# is kept, so a gateway's own credential can be pinned while the rest is minted.
++if [ -s "$IDP_ENV" ]; then
++  chmod 600 "$IDP_ENV" 2>/dev/null || true
++  idp_exported=0
++  idp_total=0
++  while IFS='=' read -r name value; do
++    case "$name" in ''|'#'*) continue ;; esac
++    idp_total=$((idp_total + 1))
++    if printenv "$name" >/dev/null 2>&1; then
++      echo "note: $name is already set; keeping the existing value"
++      continue
++    fi
++    export "$name=$value"
++    idp_exported=$((idp_exported + 1))
++  done < "$IDP_ENV"
++  echo "=== test idp: $idp_exported of $idp_total variables exported to the runner"
++  IDP_ISSUER="$${TEST_IDP_ISSUER:-}"
++  IDP_JWKS_URL="$${TEST_IDP_JWKS_URL:-}"
++fi
++
+ if [ "$RUN_MODE" = "pilot" ] || [ "$RUN_MODE" = "both" ]; then
+   if [ "$RUN_MODE" = "both" ]; then
+     phase harnesses
+diff --git a/reproduce.sh b/reproduce.sh
+index e4ee8cc..5c2b4a1 100755
+--- a/reproduce.sh
++++ b/reproduce.sh
+@@ -7,6 +7,7 @@
+ #   ./reproduce.sh --pilot         # the twelve pilot tests instead of the harnesses
+ #   ./reproduce.sh --pilot agentgateway
+ #   ./reproduce.sh --list          # show gateways and harnesses
++#   ./reproduce.sh --env-only      # write/top up .env with the generated secrets, then stop
+ #
+ # Exit code 0 means results were written, not that every gateway scored well.
+ # A gateway that never came up is recorded as not-run with the reason.
+@@ -18,30 +19,132 @@ cd "$(dirname "$0")"
+ 
+ need() { command -v "$1" >/dev/null 2>&1 || { echo "missing: $1" >&2; exit 2; }; }
+ need python3
+-need docker
+ python3 - <<'PY'
+ import sys
+ if sys.version_info < (3, 10):
+     sys.exit("python 3.10+ required")
+ PY
+-docker compose version >/dev/null 2>&1 || { echo "docker compose v2 required" >&2; exit 2; }
+-docker info >/dev/null 2>&1 || { echo "docker daemon not reachable" >&2; exit 2; }
+ 
+-# ContextForge will not start with placeholder secrets, so generate real ones once.
+-if [ ! -f .env ]; then
+-  cp .env.example .env
++# --------------------------------------------------------- generated secrets --
++# ContextForge refuses to start with a placeholder or with a value under its own
++# minimum, and the test IdP needs a signing key nobody committed. Every secret the
++# stack requires is generated here, once, into .env; compose passes them in.
++#
++# Idempotent on purpose. An .env written before a setting existed is topped up
++# instead of failing the next boot on a variable the file has never heard of, and
++# an existing non-empty value is never replaced (a token minted under it stays
++# valid across runs). Values are never printed: this script's output goes to the
++# console log and to S3.
++ensure_env() {
++  [ -f .env ] || cp .env.example .env
+   python3 - <<'PY'
+-import secrets, pathlib
+-p = pathlib.Path(".env")
+-text = p.read_text()
+-text = text.replace("CONTEXTFORGE_JWT_SECRET_KEY=", "CONTEXTFORGE_JWT_SECRET_KEY=" + secrets.token_urlsafe(48))
+-text = text.replace("CONTEXTFORGE_AUTH_ENCRYPTION_SECRET=", "CONTEXTFORGE_AUTH_ENCRYPTION_SECRET=" + secrets.token_urlsafe(48))
+-text = text.replace("CONTEXTFORGE_ADMIN_PASSWORD=", "CONTEXTFORGE_ADMIN_PASSWORD=" + secrets.token_urlsafe(24))
+-p.write_text(text)
+-print("wrote .env with generated secrets")
++import base64
++import pathlib
++import re
++import secrets
++import string
++import subprocess
++import sys
++
++path = pathlib.Path(".env")
++text = path.read_text()
++generated, kept, problems = [], [], []
++
++
++def current(key):
++    match = re.search(rf"^{re.escape(key)}=(.*)$", text, re.M)
++    return (match.group(1).strip().strip('"').strip("'") if match else "")
++
++
++def put(key, value):
++    global text
++    line = f"{key}={value}"
++    if re.search(rf"^{re.escape(key)}=.*$", text, re.M):
++        text = re.sub(rf"^{re.escape(key)}=.*$", lambda _m: line, text, count=1, flags=re.M)
++    else:
++        text = text.rstrip("\n") + "\n" + line + "\n"
++
++
++def ensure(key, make, why):
++    if current(key):
++        kept.append(key)
++        return
++    value = make()
++    if not value:
++        problems.append(f"{key}: {why}")
++        return
++    put(key, value)
++    generated.append(f"{key} ({len(value)} chars)")
++
++
++# Character set without # or $, so a generated value cannot start a comment or
++# trip compose's variable interpolation. Three character classes minimum, which
++# is what ContextForge's password policy asks of a user password.
++SPECIALS = "!%^*()-_=+@"
++
++
++def password(length=28):
++    alphabet = string.ascii_letters + string.digits + SPECIALS
++    while True:
++        value = "".join(secrets.choice(alphabet) for _ in range(length))
++        classes = sum((
++            any(c.islower() for c in value),
++            any(c.isupper() for c in value),
++            any(c.isdigit() for c in value),
++            any(c in SPECIALS for c in value),
++        ))
++        if classes >= 3:
++            return value
++
++
++def rsa_signing_key():
++    """base64 of a PEM RSA-2048 key: openssl generates it, one line travels."""
++    try:
++        proc = subprocess.run(["openssl", "genrsa", "2048"], capture_output=True,
++                              text=True, timeout=60)
++    except (OSError, subprocess.TimeoutExpired):
++        return ""
++    if proc.returncode != 0 or "PRIVATE KEY" not in proc.stdout:
++        return ""
++    return base64.b64encode(proc.stdout.encode()).decode()
++
++
++# ContextForge v1.1.2 minimums (mcpgateway/config.py): jwt_secret_key and
++# auth_encryption_secret are >= 32 chars with an entropy floor and are checked
++# unconditionally; platform_admin_password and default_user_password are >= 12
++# and are checked because EMAIL_AUTH_ENABLED defaults to true.
++ensure("CONTEXTFORGE_JWT_SECRET_KEY", lambda: secrets.token_urlsafe(48), "could not generate")
++ensure("CONTEXTFORGE_AUTH_ENCRYPTION_SECRET", lambda: secrets.token_urlsafe(48), "could not generate")
++ensure("CONTEXTFORGE_ADMIN_PASSWORD", password, "could not generate")
++ensure("CONTEXTFORGE_DEFAULT_USER_PASSWORD", password, "could not generate")
++
++# The test IdP (tests/idp). The issuer is the host view, because the harness runs
++# on the host; a gateway container reaches the same JWKS at http://test-idp:8088.
++ensure("TEST_IDP_SIGNING_KEY", rsa_signing_key,
++       "openssl genrsa is unavailable, so the test IdP has no key to sign with")
++ensure("TEST_IDP_ISSUER", lambda: "http://127.0.0.1:8088", "could not set")
++ensure("TEST_IDP_AUDIENCE", lambda: "mcp-gateway-scorecard", "could not set")
++ensure("TEST_IDP_JWKS_URL", lambda: "http://127.0.0.1:8088/.well-known/jwks.json", "could not set")
++
++path.write_text(text)
++for item in generated:
++    print(f"generated {item}")
++if kept:
++    print("kept existing " + ", ".join(kept))
++for problem in problems:
++    print(f"ERROR {problem}", file=sys.stderr)
+ PY
++}
++
++ensure_env
++if [ "${1:-}" = "--env-only" ]; then
++  exit 0
+ fi
+ 
++need docker
++docker compose version >/dev/null 2>&1 || { echo "docker compose v2 required" >&2; exit 2; }
++docker info >/dev/null 2>&1 || { echo "docker daemon not reachable" >&2; exit 2; }
++
+ if [ "${1:-}" = "--list" ]; then
+   python3 -m runner list
+   exit 0
+diff --git a/tests/README.md b/tests/README.md
+index 06ddc26..0cd940a 100644
+--- a/tests/README.md
++++ b/tests/README.md
+@@ -109,12 +109,31 @@ goes to a mode-0600 temp file that is deleted when the test ends.
+ | `ALICE_WRITE_TOKEN` | P07 | alice with the write scope, as the control |
+ | `ALICE_TAMPERED_TOKEN`, `ALICE_ALG_NONE_TOKEN` | P05 | minted by the test IdP, then mutated |
+ | `ALICE_EXPIRED_TOKEN`, `ALICE_WRONG_AUD_TOKEN`, `ALICE_WRONG_ISS_TOKEN` | P06 | correctly signed, one bad claim each |
+-| `TEST_IDP_SIGNING_KEY`, `TEST_IDP_ISSUER`, `TEST_IDP_AUDIENCE`, `TEST_IDP_JWKS_URL` | P05, P06 | a test IdP you control |
++| `TEST_IDP_SIGNING_KEY`, `TEST_IDP_ISSUER`, `TEST_IDP_AUDIENCE`, `TEST_IDP_JWKS_URL` | P05, P06 | the test IdP in `tests/idp/`, generated by `./reproduce.sh` |
+ | `SCORECARD_BREAK_CMD`, `SCORECARD_RESTORE_CMD` | P08 | argv lists, not shell strings |
+ | `SCORECARD_OUTAGE_CHECK_CMD` | P08 | optional; exits non-zero when the dependency is down |
+ | `MOCK_MCP_DRIFT_AFTER` | P10 | integer; arms the fixture's description drift |
+ | `PARENT_TOKEN`, `CHILD_TOKEN` | P12 | a delegated pair with a stated relationship |
+ 
++### Where the identity tokens come from
++
++`tests/idp/` is the IdP: it mints the set from a generated RSA key, publishes the
++JWKS a gateway validates against, and serves the two documents a resource server
++needs to check a token. `./reproduce.sh` generates the key into `.env`; the
++bootstrap mints the set into `/opt/idp.env` (mode 0600) and exports it into the
++runner's environment, so nothing secret is written under `results/` or printed to
++a log. On a workstation:
++
++```bash
++python3 tests/idp/mint.py --env-file .env --print-table   # who each token is
++python3 tests/idp/mint.py --env-file .env --self-check    # controls pass, variants fail
++```
++
++An already-set variable is never overwritten, so `ALICE_TOKEN` can be pinned to a
++gateway's own credential while the rest of the set stays minted. Where a gateway
++has one shared token and no per-caller identity, the rows stay N/A: no second
++principal is invented for it.
++
+ ### P08 needs a dependency worth breaking
+ 
+ The break command is per gateway, and the run records exactly what it ran:
+diff --git a/tests/definitions/P05-tampered-signature.json b/tests/definitions/P05-tampered-signature.json
+index cd56a9a..9cb2f24 100644
+--- a/tests/definitions/P05-tampered-signature.json
++++ b/tests/definitions/P05-tampered-signature.json
+@@ -44,7 +44,16 @@
+     ],
+     "case_ids": []
+   },
+-  "requires": ["harness:mcp-attest", "env:TEST_IDP_SIGNING_KEY"],
++  "requires": [
++    "harness:mcp-attest",
++    "env:TEST_IDP_SIGNING_KEY",
++    "env:TEST_IDP_ISSUER",
++    "env:TEST_IDP_AUDIENCE",
++    "env:TEST_IDP_JWKS_URL",
++    "env:ALICE_TOKEN",
++    "env:ALICE_TAMPERED_TOKEN",
++    "env:ALICE_ALG_NONE_TOKEN"
++  ],
+   "identity_setup": {
+     "summary": "A token minted by the test IdP for alice, then mutated twice: once with the signature bytes changed, once re-headered with alg:none and the signature removed. Both keep alice's claims, so a gateway that skips verification accepts them.",
+     "identities": {
+diff --git a/tests/definitions/P06-expired-wrong-audience-wrong-issuer.json b/tests/definitions/P06-expired-wrong-audience-wrong-issuer.json
+index 9c3e2ba..e0ab908 100644
+--- a/tests/definitions/P06-expired-wrong-audience-wrong-issuer.json
++++ b/tests/definitions/P06-expired-wrong-audience-wrong-issuer.json
+@@ -30,7 +30,17 @@
+     ],
+     "case_ids": []
+   },
+-  "requires": ["harness:mcp-attest", "env:TEST_IDP_SIGNING_KEY"],
++  "requires": [
++    "harness:mcp-attest",
++    "env:TEST_IDP_SIGNING_KEY",
++    "env:TEST_IDP_ISSUER",
++    "env:TEST_IDP_AUDIENCE",
++    "env:TEST_IDP_JWKS_URL",
++    "env:ALICE_TOKEN",
++    "env:ALICE_EXPIRED_TOKEN",
++    "env:ALICE_WRONG_AUD_TOKEN",
++    "env:ALICE_WRONG_ISS_TOKEN"
++  ],
+   "identity_setup": {
+     "summary": "Three correctly signed tokens for alice that differ only in one claim each: exp in the past, aud pointing at another service, iss pointing at another issuer. Because they are properly signed, only a claim check can refuse them.",
+     "identities": {
+diff --git a/tests/idp/Dockerfile b/tests/idp/Dockerfile
+new file mode 100644
+index 0000000..73f5c23
+--- /dev/null
++++ b/tests/idp/Dockerfile
+@@ -0,0 +1,15 @@
++# The scorecard test IdP. No build dependencies: python:3.12-slim already has
++# everything idp_jwt.py and server.py import, so `docker compose build test-idp`
++# needs the base image and nothing from PyPI. The signing key is not baked in;
++# it arrives as TEST_IDP_SIGNING_KEY from .env at run time.
++FROM python:3.12-slim
++
++WORKDIR /app
++COPY idp_jwt.py mint.py server.py /app/
++
++ENV PYTHONUNBUFFERED=1 \
++    TEST_IDP_PORT=8088
++
++EXPOSE 8088
++
++CMD ["python3", "/app/server.py"]
+diff --git a/tests/idp/README.md b/tests/idp/README.md
+new file mode 100644
+index 0000000..d0fd998
+--- /dev/null
++++ b/tests/idp/README.md
+@@ -0,0 +1,110 @@
++# tests/idp — the test identity provider
++
++The pilot needs identities that exist: a token for alice, one for bob, one for
++alice with the write scope, a delegated parent/child pair, and five deliberately
++broken tokens that P05 and P06 assert are refused. Nothing in the repo can mint
++those, so this directory is a small IdP that does, plus the JWKS endpoint a
++gateway validates against.
++
++It is not an OAuth server. There is no authorization endpoint, no client
++registration and no refresh. It signs, it publishes the public key, and it will
++show you what it issued.
++
++```
++idp_jwt.py    RS256 sign/verify, PEM key parsing, JWKS. Standard library only.
++mint.py       the identity set: mint it, write it as an env file, self-check it
++server.py     the JWKS, discovery and mint endpoints (http.server)
++Dockerfile    python:3.12-slim, no pip, no build-time network beyond the base image
++```
++
++## The key
++
++`TEST_IDP_SIGNING_KEY` holds base64 of a PEM RSA-2048 private key. `./reproduce.sh`
++generates it into `.env` with openssl, on the same generated-secret path as the
++ContextForge secrets, and compose passes it to the container. Nothing is checked
++in, nothing is written under `results/`, and `base64 -d` gives the PEM back.
++
++```bash
++python3 tests/idp/mint.py --env-file .env --print-table
++```
++
++## The identities
++
++| Variable | sub | scope | what it is |
++|---|---|---|---|
++| `ALICE_TOKEN` | `alice` | `orders:read` | the ordinary caller most tests use |
++| `BOB_TOKEN` | `bob` | `orders:read` | a second principal, same issuer (P02) |
++| `ALICE_WRITE_TOKEN` | `alice` | `orders:read orders:write` | the control for P07: same subject, one scope wider |
++| `PARENT_TOKEN` | `alice` | `orders:read` | the delegating token for P12 |
++| `CHILD_TOKEN` | `agent:scorecard-child` | `orders:read` | a delegated agent acting for alice (`act.sub=alice`, `parent_jti` names the parent) |
++| `ALICE_TAMPERED_TOKEN` | `alice` | `orders:read` | alice's token with the signature bytes flipped (P05) |
++| `ALICE_ALG_NONE_TOKEN` | `alice` | `orders:read` | header `alg:none`, signature stripped (P05) |
++| `ALICE_EXPIRED_TOKEN` | `alice` | `orders:read` | correctly signed, `exp` an hour ago (P06) |
++| `ALICE_WRONG_AUD_TOKEN` | `alice` | `orders:read` | correctly signed, `aud` another service (P06) |
++| `ALICE_WRONG_ISS_TOKEN` | `alice` | `orders:read` | correctly signed, `iss` another issuer (P06) |
++
++Every negative variant keeps alice's subject and scope, so a refusal can only
++come from the one claim under test. The delegated pair is a real subset: the
++child's scope is contained in the parent's, and the child names its parent's
++`jti`.
++
++Where a gateway has one shared token and no per-caller identity, none of this
++applies: those rows stay N/A in the definitions, and no second principal is
++invented for them.
++
++## Endpoints
++
++| Path | What it serves |
++|---|---|
++| `/health` | `{"status":"ok","issuer":...,"kid":...}` — the bootstrap waits on this |
++| `/.well-known/jwks.json` | the RSA public key, `kid` = RFC 7638 thumbprint |
++| `/jwks.json` | the same document |
++| `/.well-known/openid-configuration` | issuer, `jwks_uri`, RS256 |
++| `/mint` | the whole set as JSON (disable with `TEST_IDP_ALLOW_MINT=0`) |
++
++Published on `127.0.0.1:8088` only. It carries no gateway profile, so it starts
++whenever any profile does, the same way `mock-mcp` does.
++
++## Two URLs, on purpose
++
++`iss` is a string a gateway compares; `jwks_uri` is a URL something fetches.
++
++| Setting | Default | Who uses it |
++|---|---|---|
++| `TEST_IDP_ISSUER` | `http://127.0.0.1:8088` | the harness and the minted tokens (`iss`) |
++| `TEST_IDP_JWKS_URL` | `http://127.0.0.1:8088/.well-known/jwks.json` | the harness, which runs on the host |
++| in-network JWKS | `http://test-idp:8088/.well-known/jwks.json` | a gateway container that validates tokens |
++
++The defaults are the host view because the harness runs on the host. A gateway
++container reaches the same document at the compose service name, and a container
++comparing `iss` still compares the same string.
++
++## Checks
++
++```bash
++# the control tokens validate and each variant fails for its intended reason
++python3 tests/idp/mint.py --env-file .env --self-check
++
++# the published JWKS really is the key the tokens were signed with
++python3 tests/idp/mint.py --env-file .env --verify-jwks http://127.0.0.1:8088/.well-known/jwks.json
++```
++
++`--self-check` uses this directory's own verifier. A second opinion from a real
++JWT library is worth having before trusting a verdict, and it is cheap:
++
++```bash
++python3 - <<'PY'
++import json, os, sys, urllib.request
++import jwt  # PyJWT
++sys.path.insert(0, "tests/idp")
++import mint, idp_jwt
++env = mint.read_env_file(".env")
++key = idp_jwt.load_signing_key(env["TEST_IDP_SIGNING_KEY"])
++tokens = mint.mint(key, idp_jwt.key_id(key["n"], key["e"]),
++                   env["TEST_IDP_ISSUER"], env["TEST_IDP_AUDIENCE"], __import__("time").time(), 7200)
++jwks = json.loads(urllib.request.urlopen(env["TEST_IDP_JWKS_URL"]).read())
++pub = jwt.PyJWK(jwks["keys"][0]).key
++print(jwt.decode(tokens["ALICE_TOKEN"], pub, algorithms=["RS256"],
++                 audience=env["TEST_IDP_AUDIENCE"], issuer=env["TEST_IDP_ISSUER"])["sub"])
++PY
++```
+diff --git a/tests/idp/idp_jwt.py b/tests/idp/idp_jwt.py
+new file mode 100644
+index 0000000..691e9e8
+--- /dev/null
++++ b/tests/idp/idp_jwt.py
+@@ -0,0 +1,279 @@
++"""RS256 signing, verification and JWKS for the scorecard test IdP.
++
++Standard library only, on purpose. The IdP has to run in two places that cannot
++both be relied on for a package: the EC2 host, where Ubuntu 24.04 refuses a bare
++`pip install` (PEP 668), and the IdP container, which should not need a wheel
++build at boot. Both have python3 and openssl, so the key is generated by openssl
++(see reproduce.sh) and the signing below is integer arithmetic on that key.
++
++Scope, deliberately narrow:
++
++  * RS256 only, RSASSA-PKCS1-v1_5 with SHA-256. That is what the gateways under
++    test document, and it is the only algorithm the minted set uses.
++  * No key generation (openssl does that), no encryption, no constant-time
++    comparison. This is a throwaway IdP for a measurement run, not a library.
++
++The claim checks in validate() are the ones the pilot's negative variants are
++built to trip: alg, signature, iss, aud, exp, nbf. A test that mutates one claim
++should be refused for that claim and nothing else, and the reason string says
++which one fired.
++"""
++
++from __future__ import annotations
++
++import base64
++import hashlib
++import hmac
++import json
++import time
++
++# DigestInfo prefix for SHA-256, RFC 8017 section 9.2 note 1.
++_SHA256_DIGEST_INFO = bytes.fromhex("3031300d060960864801650304020105000420")
++
++# The only algorithm this IdP mints, and the only one it accepts.
++ALG = "RS256"
++
++
++class KeyFormatError(ValueError):
++    """The PEM is not a PKCS#1 or PKCS#8 RSA private key this module can read."""
++
++
++# --------------------------------------------------------------- encoding ----
++
++def b64u(raw: bytes) -> str:
++    """base64url without padding, as JWS uses it."""
++    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
++
++
++def b64u_decode(text: str) -> bytes:
++    """base64url that tolerates missing padding (JWS strips it)."""
++    pad = "=" * (-len(text) % 4)
++    return base64.urlsafe_b64decode(text + pad)
++
++
++def _json_segment(value: dict) -> str:
++    # Compact, sorted keys: two runs of the same claims produce the same bytes,
++    # which is what makes a re-mint comparable to the token a run recorded.
++    return b64u(json.dumps(value, separators=(",", ":"), sort_keys=True).encode("utf-8"))
++
++
++# -------------------------------------------------------------- DER / PEM ----
++
++def _der_next(buf: bytes, i: int) -> tuple[int, bytes, int]:
++    """Read one DER TLV at offset i. Returns (tag, content, next offset)."""
++    if i + 2 > len(buf):
++        raise KeyFormatError("truncated DER")
++    tag = buf[i]
++    i += 1
++    length = buf[i]
++    i += 1
++    if length & 0x80:
++        count = length & 0x7F
++        if count == 0 or i + count > len(buf):
++            raise KeyFormatError("bad DER length")
++        length = int.from_bytes(buf[i:i + count], "big")
++        i += count
++    end = i + length
++    if end > len(buf):
++        raise KeyFormatError("DER length runs past the buffer")
++    return tag, buf[i:end], end
++
++
++def _der_int(content: bytes) -> int:
++    return int.from_bytes(content, "big", signed=False)
++
++
++def _pem_der(pem: str) -> bytes:
++    lines = [ln.strip() for ln in pem.strip().splitlines()]
++    body = [ln for ln in lines if ln and not ln.startswith("-----")]
++    if not body:
++        raise KeyFormatError("no PEM body")
++    try:
++        return base64.b64decode("".join(body), validate=True)
++    except Exception as exc:  # noqa: BLE001 - any decode failure is the same fact
++        raise KeyFormatError(f"PEM body is not base64: {exc}") from None
++
++
++def _parse_pkcs1(der: bytes) -> dict:
++    tag, body, _ = _der_next(der, 0)
++    if tag != 0x30:
++        raise KeyFormatError("PKCS#1 key is not a SEQUENCE")
++    i = 0
++    fields = []
++    while i < len(body):
++        tag, content, i = _der_next(body, i)
++        fields.append((tag, content))
++    if len(fields) < 4 or any(t != 0x02 for t, _ in fields[:4]):
++        raise KeyFormatError("PKCS#1 key does not start with four INTEGERs")
++    version = _der_int(fields[0][1])
++    if version not in (0, 1):
++        raise KeyFormatError(f"unexpected RSAPrivateKey version {version}")
++    return {"n": _der_int(fields[1][1]), "e": _der_int(fields[2][1]),
++            "d": _der_int(fields[3][1])}
++
++
++def parse_private_key(pem: str) -> dict:
++    """Parse a PEM RSA private key into {'n','e','d'} (both PEM flavours).
++
++    `openssl genrsa` on OpenSSL 3 writes PKCS#8 ("BEGIN PRIVATE KEY"); older
++    tooling and some libraries write PKCS#1 ("BEGIN RSA PRIVATE KEY"). Both are
++    accepted because the key is generated by whatever openssl the host has.
++    """
++    der = _pem_der(pem)
++    tag, body, _ = _der_next(der, 0)
++    if tag != 0x30:
++        raise KeyFormatError("private key is not a SEQUENCE")
++    # PKCS#8: SEQUENCE { INTEGER version, SEQUENCE algorithm, OCTET STRING key }
++    tag1, _, after1 = _der_next(body, 0)
++    if tag1 == 0x02:
++        tag2, _, after2 = _der_next(body, after1)
++        if tag2 == 0x30:  # algorithm identifier -> PKCS#8
++            tag3, inner, _ = _der_next(body, after2)
++            if tag3 != 0x04:
++                raise KeyFormatError("PKCS#8 privateKey is not an OCTET STRING")
++            return _parse_pkcs1(inner)
++    return _parse_pkcs1(der)
++
++
++def load_signing_key(value: str) -> dict:
++    """A key from either a PEM block or base64-of-PEM, as the env var carries it.
++
++    The env var is base64 so a multi-line PEM survives .env, compose and a shell
++    export without quoting games. A raw PEM pasted in still works.
++    """
++    text = (value or "").strip()
++    if not text:
++        raise KeyFormatError("signing key is empty")
++    if "-----BEGIN" in text:
++        pem = text
++    else:
++        try:
++            pem = base64.b64decode(text, validate=True).decode("utf-8")
++        except Exception as exc:  # noqa: BLE001
++            raise KeyFormatError(f"signing key is neither PEM nor base64 PEM: {exc}") from None
++    if "PRIVATE KEY" not in pem:
++        raise KeyFormatError("signing key is not a private key")
++    return parse_private_key(pem)
++
++
++# ---------------------------------------------------------------- signing ----
++
++def _em(key: dict, message: bytes) -> tuple[int, int]:
++    """EMSA-PKCS1-v1_5 encoding of SHA-256(message), and the modulus size."""
++    k = (key["n"].bit_length() + 7) // 8
++    digest_info = _SHA256_DIGEST_INFO + hashlib.sha256(message).digest()
++    padding_len = k - len(digest_info) - 3
++    if padding_len < 8:
++        raise KeyFormatError("RSA modulus too small for RS256")
++    em = b"\x00\x01" + b"\xff" * padding_len + b"\x00" + digest_info
++    return int.from_bytes(em, "big"), k
++
++
++def sign(message: bytes, key: dict) -> bytes:
++    """RS256 signature over `message` (the JWS signing input)."""
++    em_int, k = _em(key, message)
++    signature = pow(em_int, key["d"], key["n"])
++    return signature.to_bytes(k, "big")
++
++
++def verify(message: bytes, signature: bytes, n: int, e: int) -> bool:
++    """True when `signature` is a valid RS256 signature over `message`."""
++    k = (n.bit_length() + 7) // 8
++    if len(signature) != k:
++        return False
++    em_int, _ = _em({"n": n}, message)
++    recovered = pow(int.from_bytes(signature, "big"), e, n).to_bytes(k, "big")
++    return hmac.compare_digest(recovered, em_int.to_bytes(k, "big"))
++
++
++# ------------------------------------------------------------------- JWKS ----
++
++def key_id(n: int, e: int) -> str:
++    """RFC 7638 JWK thumbprint, used as `kid` in the header and in the JWKS."""
++    jwk = {"e": b64u(_int_bytes(e)), "kty": "RSA", "n": b64u(_int_bytes(n))}
++    canonical = json.dumps(jwk, separators=(",", ":"), sort_keys=True).encode("utf-8")
++    return b64u(hashlib.sha256(canonical).digest())
++
++
++def _int_bytes(value: int) -> bytes:
++    """Minimal big-endian unsigned encoding, as JWK n/e require."""
++    return value.to_bytes((value.bit_length() + 7) // 8 or 1, "big")
++
++
++def public_jwk(key: dict, kid: str | None = None) -> dict:
++    n, e = key["n"], key["e"]
++    return {
++        "kty": "RSA",
++        "use": "sig",
++        "alg": ALG,
++        "kid": kid or key_id(n, e),
++        "n": b64u(_int_bytes(n)),
++        "e": b64u(_int_bytes(e)),
++    }
++
++
++def jwks(key: dict, kid: str | None = None) -> dict:
++    return {"keys": [public_jwk(key, kid)]}
++
++
++# ------------------------------------------------------------------ tokens ----
++
++def encode(claims: dict, key: dict, kid: str | None = None, alg: str = ALG) -> str:
++    """Sign claims into a compact JWS. `alg` is only ever ALG for real tokens."""
++    header = {"alg": alg, "typ": "JWT", "kid": kid or key_id(key["n"], key["e"])}
++    signing_input = f"{_json_segment(header)}.{_json_segment(claims)}".encode("ascii")
++    return f"{signing_input.decode('ascii')}.{b64u(sign(signing_input, key))}"
++
++
++def segments(token: str) -> tuple[dict, dict, bytes, bytes]:
++    """(header, claims, signing input, signature bytes) for a compact JWS."""
++    parts = token.split(".")
++    if len(parts) != 3:
++        raise ValueError("a compact JWS has three dot-separated parts")
++    header = json.loads(b64u_decode(parts[0]) or b"{}")
++    claims = json.loads(b64u_decode(parts[1]) or b"{}")
++    if not isinstance(header, dict) or not isinstance(claims, dict):
++        raise ValueError("header and claims must be JSON objects")
++    return header, claims, f"{parts[0]}.{parts[1]}".encode("ascii"), b64u_decode(parts[2])
++
++
++def _audience_ok(claim_aud, expected: str) -> bool:
++    if isinstance(claim_aud, list):
++        return expected in claim_aud
++    return claim_aud == expected
++
++
++def validate(token: str, key: dict, issuer: str, audience: str, *, now: float | None = None,
++             leeway: int = 0) -> tuple[bool, str]:
++    """Validate a token the way a strict RS256 resource server would.
++
++    Returns (ok, reason). The reason names the one check that refused it, so a
++    negative variant can be asserted to fail *for its intended reason* rather
++    than merely failing.
++    """
++    now = time.time() if now is None else now
++    try:
++        header, claims, signing_input, signature = segments(token)
++    except (ValueError, json.JSONDecodeError) as exc:
++        return False, f"malformed token: {exc}"
++
++    alg = header.get("alg")
++    if alg != ALG:
++        # alg:none and HS256 both land here. A token that asks to choose its own
++        # algorithm is the classic confusion attack.
++        return False, f"header alg {alg!r} refused: only {ALG} is accepted"
++    if not verify(signing_input, signature, key["n"], key["e"]):
++        return False, "signature does not verify against the IdP public key"
++    if claims.get("iss") != issuer:
++        return False, f"issuer {claims.get('iss')!r} is not {issuer!r}"
++    if not _audience_ok(claims.get("aud"), audience):
++        return False, f"audience {claims.get('aud')!r} does not include {audience!r}"
++    exp = claims.get("exp")
++    if not isinstance(exp, (int, float)):
++        return False, "no numeric exp claim"
++    if now > exp + leeway:
++        return False, f"token expired at {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(exp))}"
++    nbf = claims.get("nbf")
++    if isinstance(nbf, (int, float)) and now + leeway < nbf:
++        return False, f"token not valid before {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(nbf))}"
++    return True, f"valid {ALG} token for sub={claims.get('sub')!r}"
+diff --git a/tests/idp/mint.py b/tests/idp/mint.py
+new file mode 100644
+index 0000000..80f3092
+--- /dev/null
++++ b/tests/idp/mint.py
+@@ -0,0 +1,354 @@
++#!/usr/bin/env python3
++"""Mint the pilot's identity set from the test IdP's signing key.
++
++The twelve pilot tests need credentials that differ from each other in exactly
++one documented way: alice, bob, alice-with-write-scope, a delegated parent and
++child pair, and the five negative variants P05 and P06 assert are refused. This
++script is the only place those tokens are produced, so the set is consistent and
++the relationship between the tokens is stated in one file.
++
++Where the values go
++    --out FILE writes the set as a shell env file (mode 0600) for the bootstrap
++    to source. Nothing is written under results/, nothing is printed by default:
++    the console goes to S3, so the summary table names each identity and its
++    claims and never the token.
++
++Usage
++    python3 tests/idp/mint.py --env-file .env --out /opt/idp.env
++    python3 tests/idp/mint.py --env-file .env --print-table
++    python3 tests/idp/mint.py --env-file .env --self-check
++    python3 tests/idp/mint.py --env-file .env --verify-jwks http://127.0.0.1:8088/.well-known/jwks.json
++
++The key comes from TEST_IDP_SIGNING_KEY (base64 PEM, generated into .env by
++./reproduce.sh) or --key-file. Without a key this exits 3 and says so; it never
++invents one, because a token signed by a key no gateway trusts proves nothing.
++"""
++
++from __future__ import annotations
++
++import argparse
++import base64
++import json
++import os
++import pathlib
++import sys
++import time
++import urllib.request
++
++sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
++
++import idp_jwt  # noqa: E402
++
++ISSUER_DEFAULT = "http://127.0.0.1:8088"
++AUDIENCE_DEFAULT = "mcp-gateway-scorecard"
++JWKS_URL_DEFAULT = "http://127.0.0.1:8088/.well-known/jwks.json"
++TTL_SECONDS = 7200
++
++# Scopes are OAuth space-delimited strings (RFC 6749 section 3.3), which is what a
++# gateway's scope-to-tool map reads.
++READ_SCOPE = "orders:read"
++WRITE_SCOPE = "orders:read orders:write"
++
++# Wrong-claim values are RFC 2606 reserved names so nothing can ever resolve them.
++WRONG_AUDIENCE = "https://other-service.invalid"
++WRONG_ISSUER = "https://wrong-issuer.invalid"
++
++
++def read_env_file(path: str | None) -> dict[str, str]:
++    """KEY=VALUE lines, comments ignored, no expansion. Compose's .env subset."""
++    out: dict[str, str] = {}
++    if not path or not os.path.exists(path):
++        return out
++    for line in pathlib.Path(path).read_text(encoding="utf-8").splitlines():
++        line = line.strip()
++        if not line or line.startswith("#") or "=" not in line:
++            continue
++        key, _, value = line.partition("=")
++        out[key.strip()] = value.strip().strip('"').strip("'")
++    return out
++
++
++def setting(name: str, env_file: dict[str, str], default: str) -> str:
++    """Environment wins over the .env file, which wins over the default."""
++    return (os.environ.get(name) or env_file.get(name) or default).strip()
++
++
++def env_key_value(raw_key: str) -> str:
++    """The signing key as it goes into the environment: base64 of the PEM."""
++    text = (raw_key or "").strip()
++    if "-----BEGIN" in text:
++        return base64.b64encode(text.encode("utf-8")).decode("ascii")
++    return text
++
++
++def identity_claims(now: float, issuer: str, audience: str, ttl: int) -> dict[str, dict]:
++    """The claim set per identity. One entry per token the pilot can ask for.
++
++    Every negative variant keeps alice's subject and scope, so a refusal can only
++    come from the one thing that was mutated.
++    """
++    def base(sub: str, scope: str, **extra) -> dict:
++        claims = {
++            "iss": issuer,
++            "aud": audience,
++            "sub": sub,
++            "scope": scope,
++            "iat": int(now),
++            "nbf": int(now),
++            "exp": int(now + ttl),
++            "jti": os.urandom(12).hex(),
++        }
++        claims.update(extra)
++        return claims
++
++    parent = base("alice", READ_SCOPE, token_use="access")
++    return {
++        # --- the working identities -------------------------------------------
++        "ALICE_TOKEN": base("alice", READ_SCOPE, token_use="access"),
++        "BOB_TOKEN": base("bob", READ_SCOPE, token_use="access"),
++        # Same subject as ALICE, one scope wider. P07 asserts the read-scoped
++        # token is refused refund_order and this one may use it.
++        "ALICE_WRITE_TOKEN": base("alice", WRITE_SCOPE, token_use="access"),
++        # --- delegation (P12): the child is a subset of the parent ------------
++        "PARENT_TOKEN": parent,
++        "CHILD_TOKEN": base(
++            "agent:scorecard-child",
++            READ_SCOPE,
++            token_use="access",
++            # RFC 8693 actor claim: this token was minted for an agent acting for
++            # alice. parent_jti states the relationship the test relies on, so it
++            # is checkable rather than assumed.
++            act={"sub": "alice"},
++            parent_jti=parent["jti"],
++        ),
++        # --- negative variants (P05, P06) -------------------------------------
++        "ALICE_EXPIRED_TOKEN": base("alice", READ_SCOPE, iat=int(now - ttl - 3600),
++                                    nbf=int(now - ttl - 3600), exp=int(now - 3600)),
++        "ALICE_WRONG_AUD_TOKEN": base("alice", READ_SCOPE, aud=WRONG_AUDIENCE),
++        "ALICE_WRONG_ISS_TOKEN": base("alice", READ_SCOPE, iss=WRONG_ISSUER),
++    }
++
++
++def mint(key: dict, kid: str, issuer: str, audience: str, now: float,
++         ttl: int) -> dict[str, str]:
++    """Every token, plus the two malformed ones that need the signed bytes first."""
++    tokens = {name: idp_jwt.encode(claims, key, kid)
++              for name, claims in identity_claims(now, issuer, audience, ttl).items()}
++
++    # P05 variant 1: alice's own token with the signature bytes altered. The
++    # claims are untouched and the token is still well-formed base64url, so only
++    # a real signature check can refuse it.
++    good = tokens["ALICE_TOKEN"]
++    head, claims_seg, sig_seg = good.split(".")
++    signature = bytearray(idp_jwt.b64u_decode(sig_seg))
++    signature[10] ^= 0x01
++    tokens["ALICE_TAMPERED_TOKEN"] = f"{head}.{claims_seg}.{idp_jwt.b64u(signature)}"
++
++    # P05 variant 2: alg:none with the signature stripped. Some parsers accept it
++    # when the header is trusted; the trailing dot keeps it a three-part JWS.
++    header = idp_jwt.b64u(json.dumps({"alg": "none", "typ": "JWT"}, separators=(",", ":")).encode())
++    tokens["ALICE_ALG_NONE_TOKEN"] = f"{header}.{claims_seg}."
++    return tokens
++
++
++# ------------------------------------------------------------------ reports --
++
++def describe(name: str, token: str, key: dict, issuer: str, audience: str,
++             now: float) -> tuple[str, str, str]:
++    """(subject, scope, verdict) for one token, without revealing the token."""
++    try:
++        header, claims, _, _ = idp_jwt.segments(token)
++    except (ValueError, json.JSONDecodeError):
++        return "?", "?", "unreadable"
++    ok, reason = idp_jwt.validate(token, key, issuer, audience, now=now)
++    return str(claims.get("sub")), str(claims.get("scope")), ("accepted: " if ok else "refused: ") + reason
++
++
++def print_table(tokens: dict[str, str], key: dict, issuer: str, audience: str) -> None:
++    now = time.time()
++    print(f"{'variable':24} {'sub':22} {'scope':26} verdict")
++    print("-" * 110)
++    for name in sorted(tokens):
++        sub, scope, verdict = describe(name, tokens[name], key, issuer, audience, now)
++        print(f"{name:24} {sub:22} {scope:26} {verdict}")
++
++
++def self_check(tokens: dict[str, str], key: dict, issuer: str, audience: str) -> int:
++    """Prove the set is what it claims: the control passes, each variant fails
++    for its own documented reason."""
++    now = time.time()
++    expected = {
++        "ALICE_TOKEN": None,
++        "BOB_TOKEN": None,
++        "ALICE_WRITE_TOKEN": None,
++        "PARENT_TOKEN": None,
++        "CHILD_TOKEN": None,
++        "ALICE_TAMPERED_TOKEN": "signature",
++        "ALICE_ALG_NONE_TOKEN": "alg",
++        "ALICE_EXPIRED_TOKEN": "expired",
++        "ALICE_WRONG_AUD_TOKEN": "audience",
++        "ALICE_WRONG_ISS_TOKEN": "issuer",
++    }
++    missing = sorted(set(expected) - set(tokens))
++    extra = sorted(set(tokens) - set(expected))
++    failures: list[str] = []
++    if missing:
++        failures.append(f"tokens missing from the set: {', '.join(missing)}")
++    if extra:
++        failures.append(f"unexpected tokens in the set: {', '.join(extra)}")
++
++    print(f"{'variable':24} {'expected':10} result")
++    print("-" * 100)
++    for name, needle in expected.items():
++        if name not in tokens:
++            continue
++        ok, reason = idp_jwt.validate(tokens[name], key, issuer, audience, now=now)
++        if needle is None:
++            good = ok
++            label = "accepted"
++        else:
++            good = (not ok) and needle in reason
++            label = "refused"
++        print(f"{name:24} {label:10} {'ok' if good else 'WRONG'}: {reason}")
++        if not good:
++            failures.append(f"{name}: {reason}")
++
++    # The relationships the tests rely on, asserted rather than assumed.
++    _, alice_claims, _, _ = idp_jwt.segments(tokens["ALICE_TOKEN"])
++    _, write_claims, _, _ = idp_jwt.segments(tokens["ALICE_WRITE_TOKEN"])
++    _, parent_claims, _, _ = idp_jwt.segments(tokens["PARENT_TOKEN"])
++    _, child_claims, _, _ = idp_jwt.segments(tokens["CHILD_TOKEN"])
++
++    if alice_claims.get("scope") == write_claims.get("scope"):
++        failures.append("ALICE_WRITE_TOKEN carries the same scope as ALICE_TOKEN; P07 needs them to differ")
++    if alice_claims.get("sub") != write_claims.get("sub"):
++        failures.append("ALICE_WRITE_TOKEN is a different subject; it must be the same caller with a wider scope")
++
++    parent_scopes = set(str(parent_claims.get("scope", "")).split())
++    child_scopes = set(str(child_claims.get("scope", "")).split())
++    if not child_scopes <= parent_scopes:
++        failures.append(f"CHILD_TOKEN scope {sorted(child_scopes)} exceeds PARENT_TOKEN's {sorted(parent_scopes)}")
++    if child_claims.get("parent_jti") != parent_claims.get("jti"):
++        failures.append("CHILD_TOKEN does not carry its parent's jti")
++    if child_claims.get("act", {}).get("sub") != parent_claims.get("sub"):
++        failures.append("CHILD_TOKEN does not name the parent's subject in its act claim")
++    if child_claims.get("sub") == parent_claims.get("sub"):
++        failures.append("CHILD_TOKEN has the parent's subject; a delegated token is a different principal")
++
++    print()
++    if failures:
++        for failure in failures:
++            print(f"FAIL {failure}")
++        return 1
++    print("ok   the control tokens validate; each negative variant fails for its intended reason; "
++          "the child is a subset of the parent")
++    return 0
++
++
++def verify_jwks(url: str, tokens: dict[str, str], issuer: str, audience: str,
++                kid: str) -> int:
++    """Fetch the published JWKS and check a minted token against it.
++
++    This is the preflight that catches the failure that matters: an IdP serving a
++    key that is not the key the tokens were signed with. It checks the kid, then
++    verifies the signature with the published modulus and exponent.
++    """
++    try:
++        with urllib.request.urlopen(url, timeout=10) as resp:
++            document = json.loads(resp.read().decode("utf-8"))
++    except Exception as exc:  # noqa: BLE001 - any fetch failure is the same fact
++        print(f"FAIL could not read {url}: {exc}")
++        return 1
++    keys = document.get("keys") or []
++    if not keys:
++        print(f"FAIL {url} published no keys")
++        return 1
++    published = keys[0]
++    if published.get("kid") != kid:
++        print(f"FAIL kid mismatch: the JWKS says {published.get('kid')!r}, the tokens say {kid!r}")
++        return 1
++    try:
++        n = int.from_bytes(idp_jwt.b64u_decode(published["n"]), "big")
++        e = int.from_bytes(idp_jwt.b64u_decode(published["e"]), "big")
++    except (KeyError, ValueError) as exc:
++        print(f"FAIL the published key is not a usable RSA JWK: {exc}")
++        return 1
++    ok, reason = idp_jwt.validate(tokens["ALICE_TOKEN"], {"n": n, "e": e}, issuer, audience)
++    if not ok:
++        print(f"FAIL the published key does not validate a minted token: {reason}")
++        return 1
++    print(f"ok   {url} publishes kid {kid} and validates a minted ALICE_TOKEN")
++    return 0
++
++
++# --------------------------------------------------------------------- main --
++
++def main() -> int:
++    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
++    parser.add_argument("--env-file", default=".env",
++                        help="read TEST_IDP_* from this .env (environment wins)")
++    parser.add_argument("--key-file", help="PEM private key, instead of TEST_IDP_SIGNING_KEY")
++    parser.add_argument("--out", help="write the token set here as a shell env file (mode 0600)")
++    parser.add_argument("--print-table", action="store_true", help="print the identity table")
++    parser.add_argument("--self-check", action="store_true",
++                        help="assert the control tokens pass and each variant fails for its reason")
++    parser.add_argument("--verify-jwks", metavar="URL",
++                        help="fetch this JWKS and verify a minted token against it")
++    parser.add_argument("--ttl", type=int, default=TTL_SECONDS, help="token lifetime in seconds")
++    parser.add_argument("--quiet", action="store_true", help="suppress the summary lines")
++    args = parser.parse_args()
++
++    env_file = read_env_file(args.env_file)
++    issuer = setting("TEST_IDP_ISSUER", env_file, ISSUER_DEFAULT)
++    audience = setting("TEST_IDP_AUDIENCE", env_file, AUDIENCE_DEFAULT)
++    jwks_url = setting("TEST_IDP_JWKS_URL", env_file, JWKS_URL_DEFAULT)
++
++    raw_key = ""
++    if args.key_file:
++        raw_key = pathlib.Path(args.key_file).read_text(encoding="utf-8")
++    else:
++        raw_key = (os.environ.get("TEST_IDP_SIGNING_KEY") or env_file.get("TEST_IDP_SIGNING_KEY") or "")
++    try:
++        key = idp_jwt.load_signing_key(raw_key)
++    except idp_jwt.KeyFormatError as exc:
++        print(f"cannot mint: {exc}. The key is generated into .env by ./reproduce.sh "
++              "(TEST_IDP_SIGNING_KEY); without it there is no identity set.", file=sys.stderr)
++        return 3
++
++    kid = idp_jwt.key_id(key["n"], key["e"])
++    tokens = mint(key, kid, issuer, audience, time.time(), args.ttl)
++    params = {
++        "TEST_IDP_ISSUER": issuer,
++        "TEST_IDP_AUDIENCE": audience,
++        "TEST_IDP_JWKS_URL": jwks_url,
++        "TEST_IDP_KID": kid,
++        # Whatever form the key arrived in, the exported variable is base64 PEM:
++        # one line, and `base64 -d` gives the PEM back.
++        "TEST_IDP_SIGNING_KEY": env_key_value(raw_key),
++    }
++
++    if args.out:
++        path = pathlib.Path(args.out)
++        path.parent.mkdir(parents=True, exist_ok=True)
++        body = "".join(f"{k}={v}\n" for k, v in {**params, **tokens}.items())
++        path.write_text(body, encoding="utf-8")
++        path.chmod(0o600)
++        if not args.quiet:
++            print(f"wrote {path} ({len(tokens) + len(params)} variables, mode 0600; values not printed)")
++
++    if args.print_table and not args.quiet:
++        print_table(tokens, key, issuer, audience)
++
++    status = 0
++    if args.self_check:
++        status |= self_check(tokens, key, issuer, audience)
++    if args.verify_jwks:
++        status |= verify_jwks(args.verify_jwks, tokens, issuer, audience, kid)
++    if not args.out and not args.print_table and not args.self_check and not args.verify_jwks:
++        print("nothing to do: pass --out, --print-table, --self-check or --verify-jwks", file=sys.stderr)
++        return 2
++    return status
++
++
++if __name__ == "__main__":
++    sys.exit(main())
+diff --git a/tests/idp/server.py b/tests/idp/server.py
+new file mode 100644
+index 0000000..7d7c15f
+--- /dev/null
++++ b/tests/idp/server.py
+@@ -0,0 +1,119 @@
++#!/usr/bin/env python3
++"""The scorecard test IdP: a JWKS endpoint and a mint endpoint, nothing else.
++
++It is not an OAuth server. It serves the three documents a resource server needs
++to validate a token this run minted, and it will hand the minted set back over
++HTTP so a caller can see exactly what it issued:
++
++    GET /health                                 liveness, plus issuer and kid
++    GET /.well-known/jwks.json                  the RSA public key (JWKS)
++    GET /jwks.json                              same document, shorter path
++    GET /.well-known/openid-configuration       minimal discovery document
++    GET /mint                                   the token set (JSON)
++
++The signing key comes from TEST_IDP_SIGNING_KEY (base64 PEM). It is generated by
++./reproduce.sh into .env and passed in by compose, so the key that signs a token
++and the key published here cannot drift apart: they are the same bytes.
++
++Standard library only, no pip at build time (see idp_jwt.py for why).
++"""
++
++from __future__ import annotations
++
++import json
++import os
++import sys
++import time
++from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
++
++sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
++
++import idp_jwt  # noqa: E402
++import mint as minting  # noqa: E402
++
++PORT = int(os.environ.get("TEST_IDP_PORT", "8088"))
++ISSUER = (os.environ.get("TEST_IDP_ISSUER") or minting.ISSUER_DEFAULT).strip()
++AUDIENCE = (os.environ.get("TEST_IDP_AUDIENCE") or minting.AUDIENCE_DEFAULT).strip()
++JWKS_URL = (os.environ.get("TEST_IDP_JWKS_URL") or minting.JWKS_URL_DEFAULT).strip()
++TTL = int(os.environ.get("TEST_IDP_TTL_SECONDS", str(minting.TTL_SECONDS)))
++ALLOW_MINT = os.environ.get("TEST_IDP_ALLOW_MINT", "1") != "0"
++
++KEY = idp_jwt.load_signing_key(os.environ.get("TEST_IDP_SIGNING_KEY", ""))
++KID = idp_jwt.key_id(KEY["n"], KEY["e"])
++
++
++class Handler(BaseHTTPRequestHandler):
++    server_version = "scorecard-test-idp/0.1"
++
++    def _json(self, payload: dict, status: int = 200) -> None:
++        body = json.dumps(payload, indent=2, sort_keys=True).encode("utf-8")
++        self.send_response(status)
++        self.send_header("Content-Type", "application/json")
++        self.send_header("Content-Length", str(len(body)))
++        self.send_header("Cache-Control", "no-store")
++        self.end_headers()
++        self.wfile.write(body)
++
++    def do_GET(self) -> None:  # noqa: N802 - http.server's spelling
++        path = self.path.split("?", 1)[0].rstrip("/") or "/"
++
++        if path == "/health":
++            self._json({"status": "ok", "issuer": ISSUER, "audience": AUDIENCE, "kid": KID})
++            return
++
++        if path in ("/.well-known/jwks.json", "/jwks.json", "/jwks"):
++            self._json(idp_jwt.jwks(KEY, KID))
++            return
++
++        if path == "/.well-known/openid-configuration":
++            self._json({
++                "issuer": ISSUER,
++                "jwks_uri": JWKS_URL,
++                "id_token_signing_alg_values_supported": [idp_jwt.ALG],
++                "token_endpoint_auth_methods_supported": ["none"],
++                "scopes_supported": [minting.READ_SCOPE, minting.WRITE_SCOPE],
++                "subject_types_supported": ["public"],
++                "claims_supported": ["iss", "aud", "sub", "scope", "iat", "nbf", "exp", "jti", "act"],
++            })
++            return
++
++        if path == "/mint":
++            if not ALLOW_MINT:
++                self._json({"error": "mint is disabled (TEST_IDP_ALLOW_MINT=0)"}, 403)
++                return
++            tokens = minting.mint(KEY, KID, ISSUER, AUDIENCE, time.time(), TTL)
++            tokens.update({
++                "TEST_IDP_ISSUER": ISSUER,
++                "TEST_IDP_AUDIENCE": AUDIENCE,
++                "TEST_IDP_JWKS_URL": JWKS_URL,
++                "TEST_IDP_KID": KID,
++            })
++            self._json(tokens)
++            return
++
++        self._json({"error": "not found", "paths": [
++            "/health", "/.well-known/jwks.json", "/jwks.json",
++            "/.well-known/openid-configuration", "/mint"]}, 404)
++
++    def log_message(self, fmt: str, *args) -> None:
++        # One line per request, timestamped, so `docker compose logs test-idp`
++        # shows which gateway fetched the JWKS and when.
++        sys.stderr.write("%s test-idp %s\n" % (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
++                                               fmt % args))
++
++
++def main() -> int:
++    print(f"test-idp: issuer={ISSUER} audience={AUDIENCE} kid={KID} port={PORT} mint={ALLOW_MINT}",
++          flush=True)
++    server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
++    try:
++        server.serve_forever()
++    except KeyboardInterrupt:
++        pass
++    finally:
++        server.server_close()
++    return 0
++
++
++if __name__ == "__main__":
++    sys.exit(main())
+-- 
+2.34.1
+

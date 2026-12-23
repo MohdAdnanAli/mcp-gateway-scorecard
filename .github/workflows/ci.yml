@@ -43,6 +43,15 @@ jobs:
       - name: Resolve every pilot test without executing it
         run: python -m runner tests list --json > /dev/null
 
+      # The test IdP is standard-library Python, so its signing can be checked
+      # here: mint the identity set from a generated key and assert that the
+      # control tokens validate while each negative variant fails for its own
+      # documented reason. No Docker, no gateway.
+      - name: Test IdP mints and refuses what it should
+        run: |
+          ./reproduce.sh --env-only
+          python3 tests/idp/mint.py --env-file .env --self-check
+
       # The dry run: build the page from the records on disk. This is the whole
       # pipeline minus Docker, and it fails if a record cannot be read.
       - name: Build the page from existing records
