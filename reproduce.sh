@@ -127,6 +127,10 @@ ensure("TEST_IDP_AUDIENCE", lambda: "mcp-gateway-scorecard", "could not set")
 ensure("TEST_IDP_JWKS_URL", lambda: "http://127.0.0.1:8088/.well-known/jwks.json", "could not set")
 
 path.write_text(text)
+try:
+    path.chmod(0o600)  # it holds the test IdP's private key
+except OSError:
+    pass
 for item in generated:
     print(f"generated {item}")
 if kept:
@@ -136,7 +140,61 @@ for problem in problems:
 PY
 }
 
+# ------------------------------------------------ the IdP keypair, as files ----
+# ContextForge validates one algorithm against one key file (v1.1.2), so the test
+# IdP's keypair has to exist on disk before compose starts it. Written here from
+# the same TEST_IDP_SIGNING_KEY the IdP signs with, so the two cannot drift, and
+# rewritten whenever the key changes. Gitignored; the private key is mode 0600.
+write_idp_keypair() {
+  python3 - <<'PY'
+import base64
+import pathlib
+import subprocess
+import sys
+
+env = {}
+for line in pathlib.Path(".env").read_text().splitlines():
+    if "=" in line and not line.strip().startswith("#"):
+        key, _, value = line.partition("=")
+        env[key.strip()] = value.strip()
+
+raw = env.get("TEST_IDP_SIGNING_KEY", "")
+if not raw:
+    print("warn: no TEST_IDP_SIGNING_KEY, so ContextForge has no IdP keypair", file=sys.stderr)
+    raise SystemExit(0)
+try:
+    pem = base64.b64decode(raw, validate=True).decode("utf-8")
+except Exception:  # noqa: BLE001 - a raw PEM is fine too
+    pem = raw
+if "PRIVATE KEY" not in pem:
+    print("warn: TEST_IDP_SIGNING_KEY is not a PEM private key", file=sys.stderr)
+    raise SystemExit(0)
+
+keys = pathlib.Path("gateways/contextforge/keys")
+keys.mkdir(parents=True, exist_ok=True)
+private = keys / "idp-private.pem"
+public = keys / "idp-public.pem"
+changed = not private.exists() or private.read_text() != pem
+private.write_text(pem)
+# Readable by the container, which runs as uid 10001 (the image's USER), so a
+# root-owned 0600 file would fail its startup key check. The key is generated per
+# run, lives in a gitignored directory, and .env keeps its own copy at 0600.
+private.chmod(0o644)
+if changed or not public.exists():
+    proc = subprocess.run(["openssl", "rsa", "-in", str(private), "-pubout", "-out", str(public)],
+                          capture_output=True, text=True, timeout=60)
+    if proc.returncode != 0:
+        print(f"warn: openssl could not derive the public key: {(proc.stderr or '').strip()[:200]}",
+              file=sys.stderr)
+        raise SystemExit(0)
+    public.chmod(0o644)
+if changed:
+    print("wrote the test IdP keypair into gateways/contextforge/keys/")
+PY
+}
+
 ensure_env
+write_idp_keypair
 if [ "${1:-}" = "--env-only" ]; then
   exit 0
 fi
