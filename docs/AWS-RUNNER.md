@@ -115,11 +115,11 @@ Both modes end in the same place: `/opt/mcp-gateway-scorecard` with a
 ## What a run does
 
 1. Ubuntu 24.04 boots, cloud-init runs `user_data.sh.tftpl` as root. EC2 rejects
-   user data over 16384 bytes and the rendered bootstrap is about 31 KB, so
-   `main.tf` passes it as `user_data_base64 = base64gzip(...)`: about 13.9 KB
-   base64-encoded, roughly 2 KB of headroom left, and cloud-init unpacks gzip
-   user data on first boot. That headroom is now the tightest thing about this
-   file: check it before adding to the bootstrap.
+   user data over 16384 bytes and the rendered bootstrap is about 32 KB, so
+   `main.tf` passes it as `user_data_base64 = base64gzip(...)`: 14564 bytes
+   base64-encoded, 1820 bytes of headroom left, and cloud-init unpacks gzip user
+   data on first boot. That headroom is now the tightest thing about this file:
+   check it before adding to the bootstrap.
 2. It schedules `shutdown -h +<ttl_minutes>` first, before anything else.
 3. It installs Docker CE with the Compose v2 plugin from Docker's apt repo, plus
    `python3` (3.12 on noble), `python3-venv`, git and jq. The AWS CLI comes from
@@ -144,6 +144,10 @@ Both modes end in the same place: `/opt/mcp-gateway-scorecard` with a
    set is exported into the runner's environment; a variable already set from SSM
    is kept, so one gateway's own credential can be pinned while the rest is
    minted. Nothing secret is written under `results/` or printed to the log.
+   One more line goes into `.env` here: `MCP_GATEWAY_AUTH_TOKEN`, set to the same
+   credential the tests send. Docker's MCP Gateway has one shared bearer token
+   and no per-caller identity, so without this it generates its own at startup
+   and refuses every pilot request.
 7. It runs `./reproduce.sh` (harnesses), then `./reproduce.sh --pilot`, each
    under `timeout <run_timeout_minutes>m`. If `pilot_env_ssm_parameter` is set,
    the pilot identity tokens are pulled from SSM first and sourced; the minted
@@ -153,6 +157,12 @@ Both modes end in the same place: `/opt/mcp-gateway-scorecard` with a
    exit codes) and `run-meta/status.json` (phase reached, exit codes, the
    installed harness and its version, the IdP's status), uploads `results/`,
    `dist/`, the log and a tarball to S3, then calls `poweroff`.
+
+Each result record's `run` block also carries `boot_seconds` (compose call to the
+gateway answering, or to the readiness timeout) and
+`readiness_timeout_seconds` (the window that profile was given). A boot that was
+still going when the window closed is recorded as a number rather than inferred
+from a not-run row.
 
 `poweroff` plus `instance_initiated_shutdown_behavior = "terminate"` is the
 termination. The instance never has `ec2:TerminateInstances`, so a bug in the
@@ -203,7 +213,7 @@ Notes on the numbers:
 | clone + image pulls + `mock-mcp` build | 4-6 min | measured image sizes: `docker/mcp-gateway` 38.5 MB, `mcp-context-forge` 130 MB, `microsoft/mcp-gateway` 106 MB compressed, plus `agentgateway` and a Python base for the fixture |
 | mcp-attest install (venv + wheel) | 20-40 s | one small pure-Python wheel from PyPI |
 | test IdP build + mint + JWKS check | 10-20 s | `python:3.12-slim` base, no pip install, no compile |
-| harness phase (4 gateways x 2 harnesses) | 10-20 min | readiness timeout is 180 s per gateway, harness timeout 900 s per harness; most of this is ContextForge's first start |
+| harness phase (4 gateways x 2 harnesses) | 10-20 min | readiness timeout is 180 s per gateway unless the profile declares its own (ContextForge: 420 s), harness timeout 900 s per harness; most of this is ContextForge's first start |
 | pilot phase (12 tests x 4 gateways) | 10-25 min | most tests record `not-run` without identity tokens and finish fast; the ones that run dominate |
 | validate + scorecard + upload | 1-2 min | |
 | **Total** | **30-55 min** | budget 1.5 h, watchdog 3 h |

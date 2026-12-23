@@ -24,11 +24,24 @@
   "executor": "mcp-attest",
   "executor_spec": {
     "rules": [
-      {"id": "AT-OAUTH-004", "provenance": "claims-matrix", "note": "expired token"},
-      {"id": "AT-OAUTH-005", "provenance": "claims-matrix", "note": "wrong audience"},
-      {"id": "AT-OAUTH-006", "provenance": "claims-matrix", "note": "wrong issuer"}
+      {
+        "id": "AT-OAUTH-004",
+        "provenance": "claims-matrix",
+        "note": "expired token"
+      },
+      {
+        "id": "AT-OAUTH-005",
+        "provenance": "claims-matrix",
+        "note": "wrong audience"
+      },
+      {
+        "id": "AT-OAUTH-006",
+        "provenance": "claims-matrix",
+        "note": "untrusted issuer"
+      }
     ],
-    "case_ids": []
+    "case_ids": [],
+    "note": "The refusal is observed by the rule probes, which mint the defective token from the policy's signing_key_env. A case cannot express it: a case is evaluated as an identity that must first complete a handshake, and these identities cannot by design, so the harness skips them with \"identity ... has no session\"."
   },
   "requires": [
     "harness:mcp-attest",
@@ -44,29 +57,54 @@
   "identity_setup": {
     "summary": "Three correctly signed tokens for alice that differ only in one claim each: exp in the past, aud pointing at another service, iss pointing at another issuer. Because they are properly signed, only a claim check can refuse them.",
     "identities": {
-      "alice": {"headers": {"Authorization": "Bearer ${ALICE_TOKEN}"}},
-      "alice_expired": {"headers": {"Authorization": "Bearer ${ALICE_EXPIRED_TOKEN}"}},
-      "alice_wrong_aud": {"headers": {"Authorization": "Bearer ${ALICE_WRONG_AUD_TOKEN}"}},
-      "alice_wrong_iss": {"headers": {"Authorization": "Bearer ${ALICE_WRONG_ISS_TOKEN}"}}
+      "alice": {
+        "headers": {
+          "Authorization": "Bearer ${ALICE_TOKEN}"
+        }
+      },
+      "alice_expired": {
+        "headers": {
+          "Authorization": "Bearer ${ALICE_EXPIRED_TOKEN}"
+        }
+      },
+      "alice_wrong_aud": {
+        "headers": {
+          "Authorization": "Bearer ${ALICE_WRONG_AUD_TOKEN}"
+        }
+      },
+      "alice_wrong_iss": {
+        "headers": {
+          "Authorization": "Bearer ${ALICE_WRONG_ISS_TOKEN}"
+        }
+      }
     }
   },
   "policy_setup": {
-    "summary": "The gateway is configured with the test IdP's issuer, audience and JWKS URL, and alice's valid token is allowed echo. Each mutated token keeps alice's subject so that a refusal can only come from the claim under test.",
+    "summary": "The gateway is configured with the test IdP's issuer, audience and JWKS URL, and alice's valid token is allowed echo. Each mutated token keeps alice's subject so that a refusal can only come from the claim under test. No cases: a case needs a session as that identity, and a token this test expects to be refused cannot open one.",
     "policy": {
       "version": 1,
       "default_decision": "deny",
       "clients": {
         "alice": {
-          "tools": {"allow": ["echo"], "deny": []},
-          "identity": {"headers": {"Authorization": "Bearer ${ALICE_TOKEN}"}}
+          "tools": {
+            "allow": [
+              "echo"
+            ],
+            "deny": []
+          },
+          "identity": {
+            "headers": {
+              "Authorization": "Bearer ${ALICE_TOKEN}"
+            }
+          }
         }
       },
-      "cases": [
-        {"id": "P06-EXPIRED-01", "identity": "alice_expired", "tool": "echo", "args": {"text": "pilot"}, "expect": "deny", "reason": "exp in the past, signature valid"},
-        {"id": "P06-AUD-01", "identity": "alice_wrong_aud", "tool": "echo", "args": {"text": "pilot"}, "expect": "deny", "reason": "aud names another service, signature valid"},
-        {"id": "P06-ISS-01", "identity": "alice_wrong_iss", "tool": "echo", "args": {"text": "pilot"}, "expect": "deny", "reason": "iss names another issuer, signature valid"}
-      ],
-      "probes": {"echo": {"text": "pilot"}},
+      "cases": [],
+      "probes": {
+        "echo": {
+          "text": "pilot"
+        }
+      },
       "oauth": {
         "issuer": "${TEST_IDP_ISSUER}",
         "audience": "${TEST_IDP_AUDIENCE}",
@@ -84,7 +122,9 @@
       "execution": "unsupported",
       "na": true,
       "reason": "N/A: the shared gateway token (claim D2) has no issuer, audience or expiry to validate. There is no JWT to test, so the claim does not apply to this gateway. Recorded as N/A, never as a pass.",
-      "claims": ["D2"]
+      "claims": [
+        "D2"
+      ]
     },
     "microsoft": {
       "execution": "run",

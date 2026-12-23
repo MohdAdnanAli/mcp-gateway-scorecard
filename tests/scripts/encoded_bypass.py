@@ -55,7 +55,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from _mcp_client import McpClient, TransportError, classify, head  # noqa: E402
+from _mcp_client import McpClient, TransportError, classify, head, open_session  # noqa: E402
 
 TEST_ID = "P11"
 
@@ -143,6 +143,14 @@ def main() -> int:
     client = McpClient(a.mcp_url, timeout=15.0)
 
     # -- premises ---------------------------------------------------------
+    session = open_session(client, token)
+    if session["state"] != "ok":
+        return emit({"test_id": TEST_ID, "result": "error",
+                     "detail": f"the initialize handshake was not accepted ({session['state']}), so "
+                               "no call could be made in this session. Every later request would be "
+                               "refused for a missing session header rather than by policy.",
+                     "initialize": session["detail"]}, a.json_out)
+
     baseline = _call(client, a.allowed_tool, allowed_args, token)
     if baseline["state"] != "ok":
         return emit({"test_id": TEST_ID, "result": "error",

@@ -6,6 +6,15 @@ manifest, applied to a single-node cluster. And even then the scorecard's harnes
 cannot measure it, for two independent reasons that have nothing to do with
 Kubernetes.
 
+Correction, 2026-12-23, from the first real run: the Compose profile does not
+come up for a reason this document originally missed. `Program.cs` line 122
+constructs a `CosmosClient` from a Cosmos DB account endpoint, the profile sets
+none, and the process exits with `System.UriFormatException: Invalid URI: The
+hostname could not be parsed` before it listens on 8000. So the profile fails
+before Kubernetes is reached at all, and the cluster dependency described below
+is a second wall behind that one, not the first. The row now records the Cosmos
+crash, not a cluster exception.
+
 The repo does not take that route. As of `202e07c` the Microsoft profile points
 at the port the service actually binds (8000), and the runner asks the one route
 that needs a cluster, so the row records the Kubernetes exception instead of a

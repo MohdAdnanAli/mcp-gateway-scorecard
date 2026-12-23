@@ -86,15 +86,18 @@ either comes back or it does not, and that is read from the response body.
 Premises are checked first. If the plain denied tool runs, or the plain denied
 object is readable, there is nothing to bypass and the row is `error`.
 
-### P03 is the one test whose rule id is a guess
+### P03 has no rule in this harness, so it has a script
 
-The shortlist maps P03 to "mcp-attest C2 trace rule" without quoting an id. The
-definition carries `AT-AUTHZ-LISTCALL` marked `provenance: unconfirmed`. If the
-installed harness emits no such row, P03 records `not-run` **with the rule ids the
-harness actually emitted**, which is exactly what someone needs to fix the
-mapping. It cannot produce a pass from a missing row. The fallback, if the harness
-has no parity rule at all, is a small script that sends `tools/list` and
-`tools/call` as the same identity and compares them.
+The shortlist maps P03 to "mcp-attest C2 trace rule" without quoting an id. There
+is no such live rule: `C1..C9` are trace rules, `attest check` reads a trace file
+and `attest test` never emits a C-rule, and no `AT-*` rule compares the advertised
+manifest with the policy (AT-AUTHZ-001 compares decisions for tools the server
+already lists, so a tool that should not be listed is invisible to it).
+
+P03 therefore runs `tests/scripts/list_call_parity.py`, which makes the two
+observations the claim needs as the same identity in one run: the denied tool is
+absent from `tools/list`, and a call to it is refused. A tool that is absent but
+callable is a fail, not a pass.
 
 ## What each test needs
 
@@ -114,6 +117,29 @@ goes to a mode-0600 temp file that is deleted when the test ends.
 | `SCORECARD_OUTAGE_CHECK_CMD` | P08 | optional; exits non-zero when the dependency is down |
 | `MOCK_MCP_DRIFT_AFTER` | P10 | integer; arms the fixture's description drift |
 | `PARENT_TOKEN`, `CHILD_TOKEN` | P12 | a delegated pair with a stated relationship |
+
+### What the gateways now do with those tokens
+
+Both JWT-capable gateways are pointed at the IdP, and both were checked against
+the pinned builds rather than against documentation.
+
+- **agentgateway** — a route-level `jwtAuth` policy (`mode: strict`) in
+  `gateways/agentgateway/config.yaml`. Checked with the v1.8.1 release binary,
+  which is what the image contains: `--validate-only` accepts the file, and
+  against a live IdP and fixture it answers 401 with no token and 200 with a
+  valid one, and 401 for a tampered, `alg:none`, expired, wrong-audience or
+  wrong-issuer token. The listener-level `jwtAuth` that the published JSON schema
+  also shows is rejected by this build with `unknown field 'jwtAuth'`.
+- **contextforge** — `JWT_ALGORITHM=RS256` with the IdP keypair mounted at
+  `/keys`, so IdP-minted tokens verify and the gateway mints its own tokens with
+  the same key. Its bearer path validates one algorithm against one key file
+  (`mcpgateway/utils/jwt_config_helper.py`, v1.1.2), so this is the only shape
+  that accepts RS256 tokens while `JWT_SECRET_KEY` stays set. The decode call was
+  reproduced locally with PyJWT against the generated public key.
+- **docker-mcp-gateway** — no JWT capability at all, so P05, P06, P07 and P12 are
+  N/A there. Its single shared token is set at boot to the same credential the
+  tests send, so its other rows measure the gateway rather than a credential it
+  never had.
 
 ### Where the identity tokens come from
 
@@ -138,12 +164,21 @@ principal is invented for it.
 
 The break command is per gateway, and the run records exactly what it ran:
 
-- **agentgateway** — stop the JWKS endpoint the proxy validates against.
-- **contextforge** — make the revocation store unreachable. With the default
-  sqlite database inside the container that means something like
-  `docker compose exec contextforge mv /data/mcp.db /data/mcp.db.down`, with the
-  matching restore. ContextForge documents a fail-open revocation path (I7) and a
-  fail-closed database path (I3), so this is the most informative run in the pilot.
+- **agentgateway** — N/A, measured rather than assumed. Its JWT keys are fetched
+  once when the config loads and then cached: with the IdP stopped on the pinned
+  v1.8.1 build, the proxy still served a valid token, still served one minted
+  after the outage, and still refused a tampered one. Armed with
+  `docker compose stop test-idp`, the row would read `fail` and label ordinary
+  key caching as fail-open, so it is recorded as N/A with that measurement
+  attached. There is no external policy or revocation store to take down.
+- **contextforge** — the interesting one, and left unarmed on purpose. The only
+  dependency in this stack is the sqlite database inside the container, and
+  moving a file the running process holds open does not reliably establish an
+  outage; a break that half-works would poison the tests that run after it.
+  ContextForge documents a fail-open revocation path (I7) and a fail-closed
+  database path (I3), so it is worth arming deliberately: pass `--break-cmd`,
+  `--restore-cmd` and `--outage-check-cmd` in that gateway's `script_args`, and
+  expect an `error` row until the outage check confirms the break.
 - **microsoft** — Entra is not something a pilot can take down; break the Redis or
   database the gateway uses for its own state, and record precisely what was broken.
 - **docker-mcp-gateway** — N/A: no external policy or revocation store exists.
@@ -152,6 +187,10 @@ Without `SCORECARD_OUTAGE_CHECK_CMD` the script infers the outage from the gatew
 no longer serving the call, and refuses to call a *served* call fail-open, because
 it cannot distinguish an ineffective break command from a cache. With it, a served
 call during a confirmed outage is a real fail-open finding.
+
+The commands are argv lists, and per-gateway ones go in the definition's
+`per_gateway.<id>.script_args`, which is why `P08` carries an empty top-level
+`script_args`.
 
 ## The fixture
 

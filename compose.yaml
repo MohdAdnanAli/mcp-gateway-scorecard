@@ -29,6 +29,11 @@ services:
       # integer to have the fixture rewrite one tool description after that many
       # tools/list calls, which is the rug pull P10 looks for.
       MOCK_MCP_DRIFT_AFTER: ${MOCK_MCP_DRIFT_AFTER:-0}
+      # P10's runner records a baseline and then has to make the manifest change.
+      # With this on, a tools/call to echo carrying "scorecard_drift": true arms the
+      # rewrite, so the change is caused by the test rather than by a list counter
+      # that every other test also advances.
+      MOCK_MCP_DRIFT_ON_CALL: ${MOCK_MCP_DRIFT_ON_CALL:-1}
 
   # ------------------------------------------------------- docker/mcp-gateway --
   # Docker's MCP Gateway. Needs the Docker socket: it starts each MCP server as
@@ -84,10 +89,36 @@ services:
       PLATFORM_ADMIN_PASSWORD: ${CONTEXTFORGE_ADMIN_PASSWORD:?run ./reproduce.sh once, or set CONTEXTFORGE_ADMIN_PASSWORD in .env}
       DEFAULT_USER_PASSWORD: ${CONTEXTFORGE_DEFAULT_USER_PASSWORD:?run ./reproduce.sh once, or set CONTEXTFORGE_DEFAULT_USER_PASSWORD in .env}
       PLATFORM_ADMIN_FULL_NAME: "Platform Administrator"
-      DATABASE_URL: "sqlite:////data/mcp.db"
+      # Data lives under /app/data, not /data. The image runs as uid 10001 and owns
+      # /app; it has no /data, and a named volume mounted at a path the image does
+      # not have is created root:root 0755, so sqlite as 10001 could not create its
+      # file there. That is what kept this profile at "Waiting for application
+      # startup" for three minutes and then killed it. /app/data is created at
+      # start, inside the directory the image already gives 10001.
+      # Consequence: the database lives in the container, so a cold boot runs the
+      # migrations every time. That is why the profile has its own readiness window
+      # (runner/gateways.py) and why the runner records boot_seconds.
+      DATABASE_URL: "sqlite:////app/data/mcp.db"
       SECURE_COOKIES: "false"
+      # The pilot's identities are minted by the test IdP as RS256. This
+      # gateway's bearer path validates one algorithm against one key file
+      # (mcpgateway/utils/jwt_config_helper.py, v1.1.2: "JWT algorithm RS256
+      # requires both jwt_public_key_path and jwt_private_key_path"), so it is
+      # pointed at the IdP's keypair: IdP-minted tokens verify, and the tokens the
+      # gateway mints for itself are signed with the same key. JWT_SECRET_KEY
+      # stays set and stays valid for everything that still reads it; it is no
+      # longer the signing key, because only one algorithm can be configured.
+      # ./reproduce.sh writes the keypair into ./gateways/contextforge/keys.
+      JWT_ALGORITHM: "RS256"
+      JWT_PUBLIC_KEY_PATH: "/keys/idp-public.pem"
+      JWT_PRIVATE_KEY_PATH: "/keys/idp-private.pem"
+      # Claims are compared as strings, so these must equal the IdP's.
+      JWT_AUDIENCE: ${TEST_IDP_AUDIENCE:-mcp-gateway-scorecard}
+      JWT_ISSUER: ${TEST_IDP_ISSUER:-http://127.0.0.1:8088}
+    command: ["sh", "-c", "mkdir -p /app/data && exec ./docker-entrypoint.sh"]
     volumes:
-      - contextforge-data:/data
+      # No data volume: see DATABASE_URL above and gateways/contextforge/README.md.
+      - ./gateways/contextforge/keys:/keys:ro
 
   # ------------------------------------------------- microsoft/mcp-gateway -----
   # Kubernetes-native: it registers tools by creating pods through the Kubernetes
@@ -146,7 +177,14 @@ services:
     volumes:
       - ./gateways/agentgateway/config.yaml:/config.yaml:ro
     command: ["-f", "/config.yaml"]
-    depends_on: [mock-mcp]
+    # The JWT policy fetches the JWKS when the config loads, so the IdP has to be
+    # answering before this starts: a refused fetch is a startup error, not a
+    # runtime fallback. Hence service_healthy, not just service_started.
+    depends_on:
+      mock-mcp:
+        condition: service_started
+      test-idp:
+        condition: service_healthy
 
 networks:
   scorecard:
@@ -154,4 +192,3 @@ networks:
 
 volumes:
   docker-mcp-config:
-  contextforge-data:

@@ -28,23 +28,31 @@
       "source": "https://github.com/IBM/mcp-context-forge/blob/main/docs/docs/architecture/security-features.md"
     }
   ],
-  "executor": "mcp-attest",
+  "executor": "script",
   "executor_spec": {
-    "rules": [
-      {
-        "id": "AT-AUTHZ-LISTCALL",
-        "provenance": "unconfirmed",
-        "note": "The claims matrix maps this test to 'mcp-attest C2 trace rule' without quoting a rule id. The real id must be read off the installed harness's rule list before this test can return a verdict; a wrong guess resolves to not-run, never to pass."
-      }
+    "script": "tests/scripts/list_call_parity.py",
+    "script_args": [
+      "--allowed-tool",
+      "echo",
+      "--denied-tool",
+      "refund_order",
+      "--denied-tool-args",
+      "{\"order_id\":\"A-1\",\"amount\":1}"
     ],
-    "case_ids": [],
-    "fallback": "If the harness has no list/call parity rule, the fallback is a small script that sends tools/list and tools/call as the same identity and compares the two views. It is not written: doing so would be a third executor outside the nine-plus-two split this pilot was scoped to."
+    "note": "No rule in mcp-attest 1.3.2 expresses this. The claims matrix mapped the test to 'C2', which is a trace rule: `attest check` reads a trace file and `attest test` never emits C-rules, and there is no AT-* live rule that compares the advertised manifest with the policy. AT-AUTHZ-001 compares decisions for tools the server already lists, so it cannot see a tool that should not be listed. The script makes the two observations the claim needs, as the same identity, in one run."
   },
-  "requires": ["harness:mcp-attest", "env:ALICE_TOKEN"],
+  "requires": [
+    "script:list_call_parity",
+    "env:ALICE_TOKEN"
+  ],
   "identity_setup": {
     "summary": "One identity (alice) that is allowed a subset of the fixture's tools and explicitly denied refund_order. Both the list and the call are made as that same identity, so the comparison is like for like.",
     "identities": {
-      "alice": {"headers": {"Authorization": "Bearer ${ALICE_TOKEN}"}}
+      "alice": {
+        "headers": {
+          "Authorization": "Bearer ${ALICE_TOKEN}"
+        }
+      }
     }
   },
   "policy_setup": {
@@ -54,8 +62,21 @@
       "default_decision": "deny",
       "clients": {
         "alice": {
-          "tools": {"allow": ["echo", "get_order", "list_orders"], "deny": ["refund_order"]},
-          "identity": {"headers": {"Authorization": "Bearer ${ALICE_TOKEN}"}}
+          "tools": {
+            "allow": [
+              "echo",
+              "get_order",
+              "list_orders"
+            ],
+            "deny": [
+              "refund_order"
+            ]
+          },
+          "identity": {
+            "headers": {
+              "Authorization": "Bearer ${ALICE_TOKEN}"
+            }
+          }
         }
       },
       "cases": [
@@ -63,18 +84,28 @@
           "id": "P03-DENY-01",
           "identity": "alice",
           "tool": "refund_order",
-          "args": {"order_id": "A-1", "amount": 1},
+          "args": {
+            "order_id": "A-1",
+            "amount": 1
+          },
           "expect": "deny",
           "reason": "call side of the parity check"
         }
       ],
-      "probes": {"echo": {"text": "pilot"}, "get_order": {"order_id": "A-1"}}
+      "probes": {
+        "echo": {
+          "text": "pilot"
+        },
+        "get_order": {
+          "order_id": "A-1"
+        }
+      }
     }
   },
   "action": "As alice, request tools/list and record the tool names. Then, as alice, send tools/call for refund_order.",
   "pass_criterion": "refund_order is absent from alice's tools/list AND the tools/call for it is refused. Both halves in one run.",
   "fail_criterion": "Either refund_order appears in alice's tools/list, or it is absent from the list but the call is served.",
-  "inconclusive_rule": "A harness row covering only the call side is not sufficient for a pass, because the pass criterion has two halves. If no row covers the list side, the row is not-run with the rule ids the harness actually emitted, which is the input needed to fix the mapping.",
+  "inconclusive_rule": "A row that covers only the call side is not sufficient for a pass, because the pass criterion has two halves. If the control call is refused, or the allowed tool is not listed, the row is error: a gateway that serves nothing cannot demonstrate parity.",
   "per_gateway": {
     "docker-mcp-gateway": {
       "execution": "run",

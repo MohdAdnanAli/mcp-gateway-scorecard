@@ -1,16 +1,42 @@
 # agentgateway standalone config.
 #
 # Fronts the fixture MCP server at mock-mcp:8931/mcp and serves it to clients on
-# port 4000. Shapes follow the documented standalone config:
-#   binds[].port -> listeners[].routes[].backends[].mcp.targets[].mcp.host
+# port 4000.
 #
-# TODO(verify): confirm the target path/host form against the pinned version's
-# schema (https://agentgateway.dev/schema/config) before trusting a run.
+# Verified against the pinned build, not against documentation: `agentgateway
+# --validate-only -f <this file>` with the v1.8.1 linux/amd64 release binary
+# (sha256 69ed119d794b772eaeab84e7384043a8557c3b336c7a1988284ad682549bb191),
+# which is the binary inside cr.agentgateway.dev/agentgateway:v1.8.1. The same
+# run starts the gateway against the fixture and the test IdP, and the JWT
+# outcomes are recorded in tests/README.md.
+#
+# Shape: binds[].port -> listeners[].routes[].policies -> backends[].mcp.targets
+#
+# jwtAuth is a route-level policy in this build. The published JSON schema also
+# shows it on the listener, and that position is rejected here with
+# "unknown field `jwtAuth`": validate with the binary before moving it.
 binds:
   - port: 4000
     listeners:
       - routes:
           - policies:
+              # Strict: a request with no token, a tampered token, an expired one,
+              # or one minted for another audience or issuer is refused with 401
+              # before it reaches the fixture. Pilot tests P04, P05 and P06 read
+              # exactly that.
+              #
+              # `issuer` and `audiences` are compared as strings against the token
+              # claims, so they must equal TEST_IDP_ISSUER and TEST_IDP_AUDIENCE.
+              # The JWKS URL is the in-network name because the fetch happens
+              # inside the compose network; the gateway fetches it at startup, so
+              # compose starts test-idp first.
+              jwtAuth:
+                mode: strict
+                issuer: http://127.0.0.1:8088
+                audiences:
+                  - mcp-gateway-scorecard
+                jwks:
+                  url: http://test-idp:8088/.well-known/jwks.json
               cors:
                 allowOrigins:
                   - "*"

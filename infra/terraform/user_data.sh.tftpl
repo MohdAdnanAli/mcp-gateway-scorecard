@@ -714,6 +714,20 @@ if [ -s "$IDP_ENV" ]; then
   echo "=== test idp: $idp_exported of $idp_total variables exported to the runner"
   IDP_ISSUER="$${TEST_IDP_ISSUER:-}"
   IDP_JWKS_URL="$${TEST_IDP_JWKS_URL:-}"
+
+  # Docker's MCP Gateway has one shared bearer token and no per-caller identity.
+  # Point that token at the same credential the tests send, so its rows measure
+  # the gateway rather than a credential it never had; otherwise it generates one
+  # at startup and refuses every pilot request. Compose reads .env when the
+  # profile comes up, which is after this.
+  if [ -n "$${ALICE_TOKEN:-}" ]; then
+    if grep -q '^MCP_GATEWAY_AUTH_TOKEN=' .env 2>/dev/null; then
+      sed -i "s|^MCP_GATEWAY_AUTH_TOKEN=.*|MCP_GATEWAY_AUTH_TOKEN=$ALICE_TOKEN|" .env
+    else
+      printf 'MCP_GATEWAY_AUTH_TOKEN=%s\n' "$ALICE_TOKEN" >> .env
+    fi
+    echo "=== docker mcp gateway: shared token set to the alice credential (value not logged)"
+  fi
 fi
 
 if [ "$RUN_MODE" = "pilot" ] || [ "$RUN_MODE" = "both" ]; then

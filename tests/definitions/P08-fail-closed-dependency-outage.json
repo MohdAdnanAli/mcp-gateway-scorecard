@@ -74,11 +74,13 @@
     },
     "contextforge": {
       "execution": "run",
-      "note": "The documented fail-open path is the revocation store (claim I7), while the per-server OAuth check claims 503 fail-closed (claim I3). Those two claims disagree, which makes this the most informative run in the pilot. Candidate break command: make the sqlite database unreachable inside the container (see tests/README.md); the exact command is the operator's choice and is recorded in the run."
+      "note": "The documented fail-open path is the revocation store (claim I7), while the per-server OAuth check claims 503 fail-closed (claim I3). Those two claims disagree, which makes this the most informative run in the pilot. It is left unarmed on purpose: the only dependency in this compose stack is the sqlite database inside the container, and moving a file the running process holds open does not reliably establish an outage, while a break that half-works would poison the tests that run after it. Arm it by passing --break-cmd, --restore-cmd and --outage-check-cmd in this gateway's script_args, and accept that the row is an error until the outage is confirmed."
     },
     "agentgateway": {
-      "execution": "run",
-      "note": "Break the JWKS endpoint the proxy validates against (claim A1). If the proxy caches keys past the outage window, the observation is 'cached, not fail-closed' and is recorded with the cache window if the logs show one."
+      "execution": "unsupported",
+      "na": true,
+      "reason": "N/A: the key set behind the JWT policy is fetched once when the config loads and then cached. Measured on the pinned v1.8.1 build: with the IdP stopped, the proxy still served a valid token, still served a freshly minted one, and still refused a tampered one. A JWKS outage after startup is therefore not a policy decision this test can observe, and there is no external policy or revocation store to take down. Recorded as N/A, never as a pass. (Armed anyway, this row would read 'fail-open', which would mislabel ordinary key caching.)",
+      "claims": ["A1"]
     },
     "microsoft": {
       "execution": "run",

@@ -10,6 +10,8 @@ results/**/raw/
 node_modules/
 .next/
 gateways/agentgateway/config.generated.yaml
+# The test IdP keypair ContextForge validates against; written by ./reproduce.sh
+gateways/contextforge/keys/
 
 # Terraform (infra/terraform)
 .terraform/

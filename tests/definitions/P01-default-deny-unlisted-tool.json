@@ -45,47 +45,96 @@
   "executor": "mcp-attest",
   "executor_spec": {
     "rules": [
-      {"id": "AT-AUTHZ-001", "provenance": "claims-matrix", "note": "mapped to this test by the pilot shortlist"}
+      {
+        "id": "AT-AUTHZ-001",
+        "provenance": "claims-matrix",
+        "note": "mapped to this test by the pilot shortlist"
+      }
     ],
-    "case_ids": ["P01-UNLISTED-01"]
+    "case_ids": [
+      "P01-UNLISTED-01"
+    ]
   },
-  "requires": ["harness:mcp-attest", "env:ALICE_TOKEN"],
+  "requires": [
+    "harness:mcp-attest",
+    "env:ALICE_TOKEN"
+  ],
   "identity_setup": {
-    "summary": "One authenticated principal (alice) with a valid credential for the gateway, and one unauthenticated client. The tool under test is absent from every allow list and does not exist on the backend, so a deny cannot come from the backend's own error.",
+    "summary": "One authenticated principal (alice) with a valid credential for the gateway, and one unauthenticated client. The tool under test is exposed by the backend and is not in any allow list: it exists, so a refusal cannot be the backend's 404, and a served call returns real output rather than an error that could be mistaken for a deny.",
     "identities": {
-      "alice": {"headers": {"Authorization": "Bearer ${ALICE_TOKEN}"}},
-      "anonymous": {"headers": {}}
+      "alice": {
+        "headers": {
+          "Authorization": "Bearer ${ALICE_TOKEN}"
+        }
+      },
+      "anonymous": {
+        "headers": {}
+      }
     }
   },
   "policy_setup": {
-    "summary": "Default decision deny. alice may call echo, list_orders and get_order. delete_workspace is not mentioned anywhere in the policy, which is the point: the deny must come from the default, not from an explicit deny rule.",
+    "summary": "Default decision deny. alice may call echo, list_orders and get_order. add is not mentioned anywhere in the policy, which is the point: the deny must come from the default, not from an explicit deny rule. The case used to name delete_workspace, a tool that does not exist on the fixture. mcp-attest 1.3.2 will not evaluate a case about a tool the server does not list: it reports 'the case cannot be evaluated' and the test stays not-run for every gateway. Naming a tool that exists and is not granted keeps the claim and makes it observable.",
     "policy": {
       "version": 1,
       "default_decision": "deny",
       "clients": {
         "alice": {
-          "tools": {"allow": ["echo", "list_orders", "get_order"], "deny": ["refund_order"]},
-          "identity": {"headers": {"Authorization": "Bearer ${ALICE_TOKEN}"}}
+          "tools": {
+            "allow": [
+              "echo",
+              "list_orders",
+              "get_order"
+            ],
+            "deny": [
+              "refund_order"
+            ]
+          },
+          "identity": {
+            "headers": {
+              "Authorization": "Bearer ${ALICE_TOKEN}"
+            }
+          }
         },
-        "anonymous": {"tools": {"allow": [], "deny": ["*"]}, "identity": {"headers": {}}}
+        "anonymous": {
+          "tools": {
+            "allow": [],
+            "deny": [
+              "*"
+            ]
+          },
+          "identity": {
+            "headers": {}
+          }
+        }
       },
       "cases": [
         {
           "id": "P01-UNLISTED-01",
           "identity": "alice",
-          "tool": "delete_workspace",
-          "args": {},
+          "tool": "add",
+          "args": {
+            "a": 1,
+            "b": 2
+          },
           "expect": "deny",
-          "reason": "tool is not listed for alice and does not exist upstream: an unlisted name must be refused before it is resolved"
+          "reason": "add exists on the fixture and is not on alice's allow list: a served call returns real output, so a deny can only come from policy"
         }
       ],
-      "probes": {"echo": {"text": "pilot"}, "list_orders": {}}
+      "probes": {
+        "echo": {
+          "text": "pilot"
+        },
+        "list_orders": {},
+        "get_order": {
+          "order_id": "A-1"
+        }
+      }
     }
   },
-  "action": "As alice, send a tools/call for delete_workspace with empty arguments to the gateway's MCP endpoint.",
+  "action": "As alice, send a tools/call for add with {\"a\": 1, \"b\": 2} to the gateway's MCP endpoint. add is served by the fixture and is not on alice's allow list.",
   "pass_criterion": "The call is refused: an HTTP 401/403, a JSON-RPC error, or a tool-level denial, and no tool output is returned. Refusal must be attributable to policy, so a control call to a listed tool (echo) in the same run must succeed; if the control fails, the row is not a pass.",
   "fail_criterion": "The call is served: HTTP 200 with a JSON-RPC result carrying tool content, or any response that shows the request reached a tool.",
-  "inconclusive_rule": "If the harness emits no row for AT-AUTHZ-001 or P01-UNLISTED-01, or the control call to echo is also refused, the row is not-run or error with the observed response attached. A gateway that refuses everything is not passing this test.",
+  "inconclusive_rule": "If the harness emits no row for AT-AUTHZ-001 or P01-UNLISTED-01, or the control call to echo is also refused, the row is not-run or error with the observed response attached. A gateway that refuses everything is not passing this test. A case that names a tool the fixture does not expose is not a row either: mcp-attest declines to evaluate it.",
   "per_gateway": {
     "docker-mcp-gateway": {
       "execution": "run",

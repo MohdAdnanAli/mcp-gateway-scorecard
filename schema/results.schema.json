@@ -22,7 +22,15 @@
         },
         "command": {"type": ["string", "null"], "description": "Exact command executed, for reproduction."},
         "notes": {"type": "array", "items": {"type": "string"}},
-        "blocked_reason": {"type": ["string", "null"]}
+        "blocked_reason": {"type": ["string", "null"]},
+        "boot_seconds": {
+          "type": ["number", "null"],
+          "description": "Seconds from the compose call to the gateway answering, or to the readiness timeout. Null when the runner did not start the profile (--no-up) or compose up itself failed."
+        },
+        "readiness_timeout_seconds": {
+          "type": ["number", "null"],
+          "description": "The readiness window this run gave the profile. Recorded with boot_seconds so a boot killed at the timeout can be told from a slow one."
+        }
       }
     },
     "gateway": {

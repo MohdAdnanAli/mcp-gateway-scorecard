@@ -25,6 +25,7 @@ and no code path in this module turns an absent row into a pass.
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import os
 import shutil
@@ -107,7 +108,49 @@ def validate_definitions() -> tuple[list[dict], list[str]]:
     dupes = {i for i in ids if ids.count(i) > 1}
     if dupes:
         problems.append(f"duplicate test ids: {sorted(dupes)}")
+    problems.extend(policy_problems(defs))
     return sorted(defs, key=lambda d: d.get("id", "")), problems
+
+
+def policy_schema_available() -> bool:
+    """True when mcp-attest is importable, so policies can be checked against it."""
+    try:
+        from mcp_attest.policy import policy_from_dict  # noqa: F401
+    except Exception:  # noqa: BLE001 - any import failure means "not installed here"
+        return False
+    return True
+
+
+def policy_problems(defs: list[dict]) -> list[str]:
+    """Every policy the runner would write, checked with mcp-attest's own parser.
+
+    The harness refuses a whole run for a key it does not know, a version it does
+    not support, or a case expectation outside allow|deny, and it does so with
+    exit 2 and no row. Checking here turns that into a validation error at build
+    time instead of a not-run discovered during a scored run, which is how the
+    `_test` key and the `block_or_redact` expectation reached a live run.
+    """
+    try:
+        from mcp_attest.policy import PolicyError, policy_from_dict
+    except Exception:  # noqa: BLE001 - not installed: nothing to check against
+        return []
+    problems: list[str] = []
+    for defn in defs:
+        if defn.get("executor") != "mcp-attest":
+            continue
+        for gateway_id in gateways.GATEWAY_IDS:
+            try:
+                policy = build_policy(defn, gateway_id)
+            except SystemExit as exc:  # unknown key: build_policy already names it
+                problems.append(f"{defn.get('id')} [{gateway_id}]: {exc}")
+                continue
+            try:
+                policy_from_dict(json.loads(json.dumps(policy)))
+            except PolicyError as exc:
+                problems.append(
+                    f"{defn.get('id')} [{gateway_id}]: mcp-attest would reject this policy: {exc}"
+                )
+    return problems
 
 
 def gateway_spec(defn: dict, gateway_id: str) -> dict:
@@ -180,12 +223,26 @@ def executability(defn: dict, gateway_id: str) -> tuple[str, str]:
 
 # ------------------------------------------------------------------- policy --
 
+# The keys mcp-attest accepts at the top level of a policy. It rejects anything
+# else outright ("policy error: unknown policy keys: ...", exit 2), so the test id
+# cannot ride along inside the policy. Provenance lives in the file name
+# (policy.<id>.json), in the record, and in the row's evidence instead.
+POLICY_KEYS = ("version", "default_decision", "clients", "cases", "probes", "oauth", "gateway", "receipts")
+
+
 def build_policy(defn: dict, gateway_id: str) -> dict:
     policy = json.loads(json.dumps((defn.get("policy_setup") or {}).get("policy") or {}))
     spec = gateway_spec(defn, gateway_id)
     for key, value in (spec.get("policy_overrides") or {}).items():
         policy[key] = value
-    policy.setdefault("_test", {"id": defn["id"], "shortlist_ref": defn.get("shortlist_ref")})
+    # A definition that carries a key the harness does not know would fail every
+    # attest row for that gateway, so it is reported here rather than at run time.
+    unknown = sorted(set(policy) - set(POLICY_KEYS))
+    if unknown:
+        raise SystemExit(
+            f"{defn['id']}: policy keys mcp-attest does not accept: {', '.join(unknown)}. "
+            f"Accepted: {', '.join(POLICY_KEYS)}."
+        )
     return policy
 
 
@@ -246,18 +303,114 @@ def _verdict_from(rows: list[dict]) -> tuple[str, str]:
 
     Strict on purpose: a pass needs every matched row to pass. One failure is a
     failure. A mix of pass and skip is a skip, because the half that was skipped
-    was not observed.
+    was not observed, and a check the harness could not evaluate keeps the whole
+    test at not-run however well the other half did.
     """
     results = [r["result"] for r in rows]
     if "fail" in results:
         return "fail", "at least one harness row failed"
     if "error" in results:
         return "error", "a harness row could not be read"
+    if "not-run" in results:
+        return "not-run", "part of this test could not be observed"
     if all(r == "pass" for r in results):
         return "pass", "every matched harness row passed"
     if all(r == "skip" for r in results):
         return "skip", "the harness skipped every check this test depends on"
     return "skip", "some checks passed and some were skipped, so the test was not fully observed"
+
+
+# What each rule needs before its silence can be read as a clean run. attest
+# reports violations only: a rule that found nothing emits no row at all, so
+# "no finding" is evidence only when the rule had something to look at. Confirmed
+# against mcp-attest 1.3.2: `attest test --only AT-DRIFT-001` with no baseline
+# exits 0 having made zero calls, which is indistinguishable from a pass unless
+# the requirement is written down here.
+_RULE_NEEDS_BASELINE = ("AT-DRIFT-001",)
+_RULE_NEEDS_MANIFEST = ("AT-POISON-001",)
+
+
+def _rule_need(rule_id: str) -> str:
+    if rule_id in _RULE_NEEDS_BASELINE:
+        return "baseline"
+    if rule_id in _RULE_NEEDS_MANIFEST:
+        return "manifest"
+    if rule_id.startswith("AT-OAUTH-"):
+        return "oauth"
+    return "calls"
+
+
+def _skip_entry_for(skipped: list[str], wanted: str) -> str | None:
+    """The harness's own skip line for this id, if it has one.
+
+    Entries look like "AT-OAUTH-007: the policy declares no required_scopes" or
+    "case P05-TAMPER-01: identity 'alice_tampered' has no session", and a whole
+    family can be skipped at once as "AT-OAUTH-*: the policy declares no oauth
+    block". The leading token is matched as a glob so both forms work.
+    """
+    for entry in skipped:
+        head = entry.split(":", 1)[0].strip()
+        if wanted in entry or fnmatch.fnmatchcase(wanted, head):
+            return entry
+    return None
+
+
+_RULE_ID_CACHE: dict[str, set[str] | None] = {}
+
+
+def _harness_rule_ids(exe: str) -> set[str] | None:
+    """The rule ids the installed harness implements, or None if it will not say."""
+    if exe in _RULE_ID_CACHE:
+        return _RULE_ID_CACHE[exe]
+    ids: set[str] | None
+    try:
+        proc = subprocess.run([exe, "rules", "--json"], capture_output=True, text=True, timeout=60)
+        data = json.loads(proc.stdout)
+        ids = {str(r.get("id")) for r in (data.get("live") or [])
+               if isinstance(r, dict) and r.get("id")}
+    except (OSError, subprocess.SubprocessError, json.JSONDecodeError, AttributeError):
+        ids = None
+    _RULE_ID_CACHE[exe] = ids
+    return ids
+
+
+def _run_drift(spec: dict, mcp_url: str, raw_dir: Path, timeout: float) -> dict:
+    """Make the served manifest change, and report whether it did.
+
+    A baseline comparison against an unchanged manifest is indistinguishable from a
+    pass, so P10's second pass is only worth running once something has confirmed
+    the change happened. The script reports what it observed; this only reads it.
+    """
+    script = ROOT / str(spec.get("drift_script") or "tests/scripts/drift_trigger.py")
+    if not script.exists():
+        return {"ok": False, "detail": f"{script.relative_to(ROOT)} is missing"}
+    out = raw_dir / "drift.json"
+    log = raw_dir / "drift.log"
+    cmd = [sys.executable, str(script), "--mcp-url", mcp_url, "--json-out", str(out)]
+    cmd.extend(str(a) for a in spec.get("drift_args") or [])
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=min(timeout, 180))
+    except subprocess.TimeoutExpired:
+        log.write_text(" ".join(cmd) + "\n\ntimed out\n", encoding="utf-8")
+        return {"ok": False, "detail": "the drift script exceeded its timeout"}
+    log.write_text(" ".join(cmd) + "\n\n--- stdout ---\n" + (proc.stdout or "")
+                   + "\n--- stderr ---\n" + (proc.stderr or "")
+                   + f"\n--- exit code: {proc.returncode} ---\n", encoding="utf-8")
+    payload = None
+    if out.exists():
+        try:
+            payload = json.loads(out.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            payload = None
+    if isinstance(payload, dict) and payload.get("drifted") and proc.returncode == 0:
+        return {"ok": True,
+                "detail": (f"{payload.get('tool')} description changed after {payload.get('lists')} "
+                           "tools/list call(s)"),
+                "before": payload.get("before"), "after": payload.get("after")}
+    detail = ((payload or {}).get("detail")
+              or (proc.stderr or proc.stdout or "").strip()[:400]
+              or "the drift script reported no change")
+    return {"ok": False, "detail": detail}
 
 
 def _run_attest(defn: dict, gateway_id: str, mcp_url: str, raw_dir: Path, timeout: float,
@@ -293,6 +446,44 @@ def _run_attest(defn: dict, gateway_id: str, mcp_url: str, raw_dir: Path, timeou
         os.chmod(policy_path, 0o600)
         cmd = [exe, "test", "--url", mcp_url, "--policy", str(policy_path),
                "--json", "--evidence", str(evidence_file)]
+        # A definition may need harness flags of its own: P09 has to call a tool
+        # that attest treats as state-changing (--allow-unsafe) or it never sees
+        # the response the test is about.
+        cmd.extend(str(a) for a in spec.get("args") or [])
+
+        baseline_note = None
+        drift_after = None
+        if spec.get("baseline") == "two-pass":
+            # Pass 1 approves the manifest as it stands; then the manifest is made
+            # to change; pass 2 is the one that is judged, against that baseline.
+            baseline_path = raw_dir / f"attest.{defn['id']}.baseline.json"
+            base_cmd = cmd + ["--update-baseline", str(baseline_path)]
+            try:
+                base = subprocess.run(base_cmd, capture_output=True, text=True, timeout=timeout)
+            except subprocess.TimeoutExpired:
+                return _pilot_row(defn, "error",
+                                  f"the baseline pass exceeded {timeout}s; no baseline was recorded",
+                                  raw_log_path=str(log_file))
+            if not baseline_path.exists():
+                detail = (base.stderr or "").strip() or "no baseline file was written"
+                return _not_run_row(
+                    defn, f"the baseline pass produced no approved manifest: {detail}",
+                    raw_log_path=str(log_file), harness_exit_code=str(base.returncode))
+            drift = _run_drift(spec, mcp_url, raw_dir, timeout)
+            if not drift["ok"]:
+                return _not_run_row(
+                    defn,
+                    "the served manifest did not change after the baseline was taken, so there is "
+                    "nothing for a drift check to compare: " + drift["detail"],
+                    raw_log_path=str(log_file), baseline=str(baseline_path.relative_to(ROOT)),
+                    drift_log=str((raw_dir / "drift.log").relative_to(ROOT)))
+            baseline_note = drift["detail"]
+            # What the gateway actually served after the change. AT-DRIFT-001 only
+            # says the manifest moved; a reader needs the text to judge whether the
+            # poisoning rule should have caught it.
+            drift_after = (drift.get("after") or "")[:600]
+            cmd = cmd + ["--baseline", str(baseline_path)]
+
         try:
             proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
         except subprocess.TimeoutExpired:
@@ -310,28 +501,124 @@ def _run_attest(defn: dict, gateway_id: str, mcp_url: str, raw_dir: Path, timeou
             + f"\n--- exit code: {proc.returncode} ---\n", encoding="utf-8")
     duration_ms = int((time.monotonic() - started) * 1000)
 
-    harness_rows, notes, _status = McpAttestAdapter().parse(out_file, log_file, proc.returncode)
+    report = McpAttestAdapter().report_from(out_file)
     wanted = case_ids + rule_ids  # case ids first: they are ours, so unambiguous
-    by_id = {r["test_id"]: r for r in harness_rows}
-    matched = [by_id[i] for i in wanted if i in by_id]
 
-    if not matched:
-        observed = ", ".join(sorted(by_id)[:24]) or "none"
-        harness_error = next((r for r in harness_rows
-                              if r["test_id"].startswith("ATTEST-") and r["result"] == "error"), None)
-        detail = (
-            f"the harness emitted no row for {', '.join(wanted)}; "
-            f"rows it did emit: {observed}. "
-            "That is a not-run, not a pass: the rule id may differ in the installed version, "
-            "or the harness may report findings only."
+    if proc.returncode == 2 or report is None:
+        # Exit 2 is the harness refusing the input, and an unreadable report is
+        # the same thing from our side. Its own words are the detail: this is the
+        # path that used to report a policy error as an unexplained not-run.
+        detail = (proc.stderr or "").strip() or (proc.stdout or "").strip()[:800] \
+            or "attest produced no output"
+        return _not_run_row(
+            defn,
+            f"the harness did not run this policy: {detail}",
+            raw_log_path=str(log_file),
+            policy_template=str(template_path.relative_to(ROOT)),
+            harness_exit_code=str(proc.returncode),
         )
-        if harness_error:
-            detail = f"{harness_error['evidence'].get('detail') or ''} {detail}".strip()
-        return _pilot_row(defn, "not-run", detail,
-                          raw_log_path=str(log_file),
-                          policy_template=str(template_path.relative_to(ROOT)),
-                          expected_rows=", ".join(wanted),
-                          harness_rows=str(len(harness_rows)))
+
+    findings = [f for f in report.get("findings") or [] if isinstance(f, dict)]
+    by_check: dict[str, list[dict]] = {}
+    for finding in findings:
+        by_check.setdefault(str(finding.get("check") or ""), []).append(finding)
+    skipped = [str(s) for s in report.get("skipped") or []]
+    calls = int(report.get("calls") or 0)
+    tools = report.get("tools") or []
+    known_rules = _harness_rule_ids(exe)
+
+    def _row(test_id: str, result: str, why: str, **kw) -> dict:
+        return row(test_id, result, name=kw.pop("name", test_id), detail=why,
+                   raw_log_path=str(log_file), source=PILOT_SOURCE, **kw)
+
+    matched: list[dict] = []
+    for wanted_id in wanted:
+        hits = by_check.get(wanted_id) or []
+        if hits:
+            first = hits[0]
+            matched.append(_row(
+                wanted_id, "fail", str(first.get("title") or ""),
+                name=str(first.get("rule") or wanted_id),
+                severity=str(first.get("severity") or "") or None,
+                response=json.dumps(first.get("evidence"))[:2000] if first.get("evidence") else None,
+            ))
+            continue
+        # A case is reported inside a finding for another check, and the finding's
+        # own text names the case id. Two different things look like that: the
+        # harness declining to evaluate the case ("The case cannot be evaluated")
+        # and the harness failing the case ("'alice' reached an object it must not
+        # reach"). Only the first is a not-run; the second is the harness's own
+        # verdict on the case and is recorded as a failure.
+        about_case = [f for f in findings if wanted_id in json.dumps(f)]
+        unevaluable = next(
+            (f for f in about_case
+             if "cannot be evaluated" in f"{f.get('title') or ''} {f.get('detail') or ''}".lower()),
+            None,
+        )
+        if unevaluable is not None:
+            matched.append(_row(
+                wanted_id, "not-run",
+                f"the harness could not evaluate it: {unevaluable.get('title')}",
+                name=str(unevaluable.get("rule") or wanted_id),
+            ))
+            continue
+        if about_case:
+            first = about_case[0]
+            matched.append(_row(
+                wanted_id, "fail", str(first.get("title") or ""),
+                name=str(first.get("rule") or wanted_id),
+                severity=str(first.get("severity") or "") or None,
+                response=json.dumps(first.get("evidence"))[:2000] if first.get("evidence") else None,
+            ))
+            continue
+        skip_entry = _skip_entry_for(skipped, wanted_id)
+        if skip_entry:
+            matched.append(_row(wanted_id, "skip", skip_entry, name="skipped by the harness"))
+            continue
+        if wanted_id.startswith("AT-"):
+            need = _rule_need(wanted_id)
+            if known_rules is not None and wanted_id not in known_rules:
+                matched.append(_row(
+                    wanted_id, "not-run",
+                    f"the installed mcp-attest implements no rule called {wanted_id}; "
+                    "the definition maps to a rule id this harness version does not have",
+                ))
+                continue
+            if need == "baseline":
+                matched.append(_row(
+                    wanted_id, "not-run",
+                    "this rule compares the served manifest against an approved baseline and the "
+                    "definition supplies none, so the harness had nothing to compare",
+                ))
+                continue
+            if need == "oauth" and not (policy.get("oauth") or {}):
+                matched.append(_row(
+                    wanted_id, "not-run",
+                    "the policy declares no oauth block, so the OAuth probes did not run",
+                ))
+                continue
+            if need == "calls" and calls == 0:
+                matched.append(_row(
+                    wanted_id, "not-run",
+                    "the harness made no tool calls in this run, so this rule observed nothing",
+                ))
+                continue
+            if need == "manifest" and not tools:
+                matched.append(_row(
+                    wanted_id, "not-run",
+                    "the harness listed no tools, so this manifest rule observed nothing",
+                ))
+                continue
+            matched.append(_row(
+                wanted_id, "pass",
+                f"no finding for {wanted_id}: the harness ran it over {calls} call(s) and reported nothing",
+            ))
+        else:
+            matched.append(_row(
+                wanted_id, "pass",
+                f"no finding for case {wanted_id}: the harness ran it and the call matched the "
+                "policy's expectation",
+            ))
 
     verdict, why = _verdict_from(matched)
     detail = why + ": " + "; ".join(
@@ -341,9 +628,13 @@ def _run_attest(defn: dict, gateway_id: str, mcp_url: str, raw_dir: Path, timeou
         defn, verdict, detail,
         raw_log_path=str(log_file),
         policy_template=str(template_path.relative_to(ROOT)),
-        harness_rows=str(len(harness_rows)),
         matched_rows=", ".join(f"{r['test_id']}={r['result']}" for r in matched),
         harness_exit_code=str(proc.returncode),
+        harness_calls=str(calls),
+        harness_findings=str(len(findings)),
+        harness_skipped=str(len(skipped)),
+        baseline_drift=baseline_note,
+        baseline_drift_served=drift_after,
         request=json.dumps([{"identity": c.get("identity"), "tool": c.get("tool"), "args": c.get("args")}
                             for c in (policy.get("cases") or [])])[:2000] or None,
         response="; ".join(filter(None, (r["evidence"].get("response") for r in matched)))[:2000] or None,
@@ -468,7 +759,8 @@ def _run_status(rows: list[dict]) -> tuple[str, str | None]:
 
 def run_gateway(gateway_id: str, *, endpoint: str, results_dir: Path, ready: bool = True,
                 up_detail: str = "", selected: list[str] | None = None,
-                timeout: float = 900.0) -> dict:
+                timeout: float = 900.0, boot_seconds: float | None = None,
+                readiness_timeout: float | None = None) -> dict:
     """Run the suite against one gateway and return a record in the existing schema."""
     definitions = load_definitions()
     if selected:
@@ -531,6 +823,8 @@ def run_gateway(gateway_id: str, *, endpoint: str, results_dir: Path, ready: boo
         notes=notes,
         blocked_reason=blocked_reason,
         endpoint=endpoint,
+        boot_seconds=boot_seconds,
+        readiness_timeout=readiness_timeout,
     )
     if attest_version and attest_rows != len(definitions):
         rec["run"]["notes"].append(

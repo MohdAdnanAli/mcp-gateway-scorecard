@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 from runner import SCHEMA_VERSION, dockerinfo, gateways, probe, record
@@ -23,12 +24,35 @@ def _compose(gateway_id: str, action: str, extra: list[str] | None = None):
     return dockerinfo.compose(gw["profile"], action, cwd=str(ROOT), extra=extra)
 
 
-def _bring_up(gateway_id: str, timeout: float, log) -> tuple[bool, str]:
+DEFAULT_READY_TIMEOUT = 180.0
+
+
+def _readiness_timeout(gw: dict, override: float | None) -> float:
+    """How long to wait for this profile to answer.
+
+    A profile may declare its own window (ContextForge runs migrations on a cold
+    boot and needs more than the shared default). An explicit --timeout still wins,
+    because a caller who names a number means it.
+    """
+    if override:
+        return float(override)
+    return float(gw.get("ready_timeout") or DEFAULT_READY_TIMEOUT)
+
+
+def _bring_up(gateway_id: str, timeout: float, log) -> tuple[bool, str, float | None]:
+    """Start the profile and report readiness, with the seconds it took.
+
+    boot_seconds runs from the compose call to the ready answer (or to the
+    timeout), because "it was still booting when we killed it" is a number the
+    record has to keep. A profile that never becomes ready reports it too.
+    """
     gw = gateways.get(gateway_id)
+    started = time.monotonic()
     code, out, err = _compose(gateway_id, "up", ["-d"])
     if code != 0:
-        return False, f"docker compose up failed (exit {code}): {(err or out)[-800:]}"
+        return False, f"docker compose up failed (exit {code}): {(err or out)[-800:]}", None
     ok, detail = probe.wait_for(gw, timeout=timeout)
+    boot_seconds = round(time.monotonic() - started, 1)
     if ok:
         dep_ok, dep_detail = probe.dependency_check(gw)
         if not dep_ok:
@@ -45,8 +69,11 @@ def _bring_up(gateway_id: str, timeout: float, log) -> tuple[bool, str]:
         # because it is the reason the row exists. Gateways that do not declare one
         # produce exactly the message they produced before.
         prefix = f"{hint}. " if hint else ""
-        return False, f"gateway never became ready ({detail}). {prefix}Last logs:\n{logs[-1500:]}"
-    return True, detail
+        return (False,
+                f"gateway never became ready after {boot_seconds}s ({detail}). {prefix}"
+                f"Last logs:\n{logs[-1500:]}",
+                boot_seconds)
+    return True, detail, boot_seconds
 
 
 def _bring_down(gateway_id: str) -> None:
@@ -65,10 +92,14 @@ def cmd_run(args) -> int:
         endpoint = args.endpoint or gw["endpoint"]
         up_detail = "assumed running (--no-up)"
         ready = True
+        boot_seconds = None
+        ready_timeout = _readiness_timeout(gw, args.timeout)
         if not args.no_up:
             print(f"[{gateway_id}] starting profile {gw['profile']} ...", flush=True)
-            ready, up_detail = _bring_up(gateway_id, args.timeout, print)
-            print(f"[{gateway_id}] {up_detail}", flush=True)
+            ready, up_detail, boot_seconds = _bring_up(gateway_id, ready_timeout, print)
+            print(f"[{gateway_id}] {up_detail}"
+                  + (f" (ready in {boot_seconds}s of a {ready_timeout:g}s window)" if boot_seconds else ""),
+                  flush=True)
 
         try:
             for harness_id in harness_ids:
@@ -122,6 +153,8 @@ def cmd_run(args) -> int:
                     notes=res.notes,
                     blocked_reason=res.blocked_reason,
                     endpoint=endpoint,
+                    boot_seconds=boot_seconds,
+                    readiness_timeout=None if args.no_up else ready_timeout,
                 )
                 path = record.write(rec, RESULTS)
                 written.append(path)
@@ -221,6 +254,11 @@ def cmd_tests_validate(args) -> int:
         print(f"problem: {problem}")
     if not problems:
         print(f"ok   {len(defs)} definitions validate against tests/schema/test-definition.schema.json")
+        if pilot.policy_schema_available():
+            print("ok   every generated policy parses under mcp-attest's own policy schema")
+        else:
+            print("note mcp-attest is not installed here, so the generated policies were not "
+                  "checked against its schema (pip install mcp-attest)")
     return 1 if problems else 0
 
 
@@ -231,14 +269,20 @@ def cmd_tests_run(args) -> int:
         gw = gateways.get(gateway_id)
         endpoint = args.endpoint or gw["endpoint"]
         ready, detail = True, "assumed running (--no-up)"
+        boot_seconds = None
+        ready_timeout = _readiness_timeout(gw, args.timeout)
         if not args.no_up:
             print(f"[{gateway_id}] starting profile {gw['profile']} ...", flush=True)
-            ready, detail = _bring_up(gateway_id, args.timeout, print)
-            print(f"[{gateway_id}] {detail}", flush=True)
+            ready, detail, boot_seconds = _bring_up(gateway_id, ready_timeout, print)
+            print(f"[{gateway_id}] {detail}"
+                  + (f" (ready in {boot_seconds}s of a {ready_timeout:g}s window)" if boot_seconds else ""),
+                  flush=True)
         try:
             rec = pilot.run_gateway(
                 gateway_id, endpoint=endpoint, results_dir=RESULTS, ready=ready,
-                up_detail=detail, selected=args.test, timeout=args.harness_timeout)
+                up_detail=detail, selected=args.test, timeout=args.harness_timeout,
+                boot_seconds=boot_seconds,
+                readiness_timeout=None if args.no_up else ready_timeout)
         finally:
             if not args.no_up and not args.keep_up:
                 _bring_down(gateway_id)
@@ -269,7 +313,9 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--no-up", action="store_true", help="do not start or stop compose; use a running gateway")
     run.add_argument("--keep-up", action="store_true", help="leave the gateway running afterwards")
     run.add_argument("--endpoint", help="override the gateway base URL")
-    run.add_argument("--timeout", type=float, default=180.0, help="readiness timeout in seconds")
+    run.add_argument("--timeout", type=float, default=None,
+                     help="readiness timeout in seconds (default: the profile's, 180 s unless it "
+                          "declares its own)")
     run.add_argument("--harness-timeout", type=float, default=900.0, help="harness timeout in seconds")
     run.add_argument("--extra-arg", action="append", help="extra argument passed to the harness binary")
     run.set_defaults(func=cmd_run)
@@ -305,7 +351,9 @@ def build_parser() -> argparse.ArgumentParser:
     tr.add_argument("--no-up", action="store_true", help="do not start or stop compose")
     tr.add_argument("--keep-up", action="store_true", help="leave the gateway running afterwards")
     tr.add_argument("--endpoint", help="override the gateway base URL")
-    tr.add_argument("--timeout", type=float, default=180.0, help="readiness timeout in seconds")
+    tr.add_argument("--timeout", type=float, default=None,
+                    help="readiness timeout in seconds (default: the profile's, 180 s unless it "
+                         "declares its own)")
     tr.add_argument("--harness-timeout", type=float, default=900.0,
                     help="per-test timeout in seconds")
     tr.set_defaults(func=cmd_tests_run)

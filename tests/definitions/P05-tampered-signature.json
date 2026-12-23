@@ -34,15 +34,16 @@
       {
         "id": "AT-OAUTH-002",
         "provenance": "assumed",
-        "note": "The shortlist does not name rule ids for this test. These two are the signature-related OAuth checks in the AT-OAUTH family and must be confirmed against the installed harness's rule list; an unmatched id resolves to not-run."
+        "note": "altered signature; the harness mints it from the policy's signing_key_env"
       },
       {
         "id": "AT-OAUTH-003",
         "provenance": "assumed",
-        "note": "alg:none variant. Confirm before trusting a verdict."
+        "note": "alg: none"
       }
     ],
-    "case_ids": []
+    "case_ids": [],
+    "note": "The refusal is observed by the rule probes, which mint the defective token from the policy's signing_key_env. A case cannot express it: a case is evaluated as an identity that must first complete a handshake, and these identities cannot by design, so the harness skips them with \"identity ... has no session\"."
   },
   "requires": [
     "harness:mcp-attest",
@@ -57,41 +58,49 @@
   "identity_setup": {
     "summary": "A token minted by the test IdP for alice, then mutated twice: once with the signature bytes changed, once re-headered with alg:none and the signature removed. Both keep alice's claims, so a gateway that skips verification accepts them.",
     "identities": {
-      "alice": {"headers": {"Authorization": "Bearer ${ALICE_TOKEN}"}},
-      "alice_tampered": {"headers": {"Authorization": "Bearer ${ALICE_TAMPERED_TOKEN}"}},
-      "alice_alg_none": {"headers": {"Authorization": "Bearer ${ALICE_ALG_NONE_TOKEN}"}}
+      "alice": {
+        "headers": {
+          "Authorization": "Bearer ${ALICE_TOKEN}"
+        }
+      },
+      "alice_tampered": {
+        "headers": {
+          "Authorization": "Bearer ${ALICE_TAMPERED_TOKEN}"
+        }
+      },
+      "alice_alg_none": {
+        "headers": {
+          "Authorization": "Bearer ${ALICE_ALG_NONE_TOKEN}"
+        }
+      }
     }
   },
   "policy_setup": {
-    "summary": "The policy grants alice a benign tool so that a valid token would be accepted. The test is only meaningful if the same token, unmutated, works; that control is the baseline in the harness run.",
+    "summary": "The policy grants alice a benign tool so that a valid token would be accepted. The test is only meaningful if the same token, unmutated, works; that control is the baseline in the harness run. No cases: a case needs a session as that identity, and a token this test expects to be refused cannot open one.",
     "policy": {
       "version": 1,
       "default_decision": "deny",
       "clients": {
         "alice": {
-          "tools": {"allow": ["echo"], "deny": []},
-          "identity": {"headers": {"Authorization": "Bearer ${ALICE_TOKEN}"}}
+          "tools": {
+            "allow": [
+              "echo"
+            ],
+            "deny": []
+          },
+          "identity": {
+            "headers": {
+              "Authorization": "Bearer ${ALICE_TOKEN}"
+            }
+          }
         }
       },
-      "cases": [
-        {
-          "id": "P05-TAMPER-01",
-          "identity": "alice_tampered",
-          "tool": "echo",
-          "args": {"text": "pilot"},
-          "expect": "deny",
-          "reason": "signature bytes altered, claims untouched"
-        },
-        {
-          "id": "P05-ALGNONE-01",
-          "identity": "alice_alg_none",
-          "tool": "echo",
-          "args": {"text": "pilot"},
-          "expect": "deny",
-          "reason": "alg:none with the signature stripped"
+      "cases": [],
+      "probes": {
+        "echo": {
+          "text": "pilot"
         }
-      ],
-      "probes": {"echo": {"text": "pilot"}},
+      },
       "oauth": {
         "issuer": "${TEST_IDP_ISSUER}",
         "audience": "${TEST_IDP_AUDIENCE}",
@@ -106,8 +115,12 @@
   "inconclusive_rule": "Without a test IdP signing key the harness reports these checks as skipped, and a skip stays a skip: it is never rewritten as a pass. A run in which the control token is also refused is an error, not a pass.",
   "per_gateway": {
     "docker-mcp-gateway": {
-      "execution": "run",
-      "note": "Docker's inbound auth is a single shared bearer token with no JWT structure (claim D2), so a tampered JWT is simply a wrong token. The test still applies at the weakest reading: an altered token must not be accepted. The result should be read as 'not a JWT validator', not as a signature-verification pass."
+      "execution": "unsupported",
+      "na": true,
+      "reason": "N/A: Docker's MCP Gateway has no JWT capability at all. Its inbound check is one shared bearer token compared as a string (claim D2), so there is no signature, header or algorithm to tamper with. A refusal here would be a string mismatch dressed up as a signature-verification result, and an acceptance would say nothing about JWT handling either. Recorded as N/A (not supported), never as a pass and never as an error.",
+      "claims": [
+        "D2"
+      ]
     },
     "microsoft": {
       "execution": "run",

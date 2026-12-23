@@ -36,8 +36,15 @@ GATEWAYS: dict[str, dict] = {
         "mcp_path_status": "TODO verify",
         "probe": "http",
         "probe_path": "/health",
+        # A cold first boot creates the sqlite schema and runs alembic before the
+        # app answers /health. Measured on the fourth run: still starting when the
+        # shared 180 s window closed. The wait is per profile because only this one
+        # pays that cost; --timeout still wins when a caller sets it explicitly.
+        "ready_timeout": 420.0,
         "docs": "https://github.com/IBM/mcp-context-forge",
-        "notes": "Refuses to start with placeholder secrets; .env must carry real ones.",
+        "notes": ("Refuses to start with placeholder secrets; .env must carry real ones. Its data "
+                  "directory is /app/data, created at start, because the image runs as uid 10001 and "
+                  "owns /app but has no /data: see gateways/contextforge/README.md."),
     },
     "microsoft": {
         "name": "Microsoft MCP Gateway",
@@ -55,17 +62,28 @@ GATEWAYS: dict[str, dict] = {
         "mcp_path": "/mcp",
         "mcp_path_status": "TODO verify",
         "probe": "tcp",
-        # An open socket is not a working gateway here: the management API reads
-        # adapters from the Kubernetes API, which is where the missing-cluster
-        # failure shows up. One request to it turns a bare timeout into the real
-        # reason.
+        # The service dies before it serves anything, so this check usually cannot
+        # connect at all. It is kept for the case where a Cosmos endpoint is
+        # supplied: the next wall is the adapter API, which reads Kubernetes
+        # resources.
         "dependency_check": {
             "path": "/adapters",
-            "why": "the adapter API is served from Kubernetes resources; outside a cluster this is where the failure surfaces",
+            "why": "the control plane reads adapters from the Kubernetes API; it is the second wall once a Cosmos endpoint is configured",
         },
-        "failure_evidence": "kubernetes",
+        "failure_evidence": "cosmos-endpoint",
         "docs": "https://github.com/microsoft/mcp-gateway",
-        "notes": "Kubernetes-native: it registers tools by creating pods through the Kubernetes API. Outside a cluster expect readiness to fail, and the row to carry the cluster exception rather than a port timeout.",
+        # Corrected 2026-12-23 from the run's own log. This gateway is not
+        # Kubernetes-only: it exits while constructing a Cosmos client, before any
+        # cluster question is reached.
+        "notes": (
+            "Not Kubernetes-only, and the row does not say it is. v1.0.1 builds a CosmosClient "
+            "while it is still starting (Program.cs line 122) from a Cosmos DB account endpoint "
+            "this profile does not configure, so the process exits with "
+            "System.UriFormatException \"Invalid URI: The hostname could not be parsed\" and never "
+            "serves a request. The Kubernetes dependency is real but it sits behind that: the "
+            "control plane creates a pod per adapter, so even with a Cosmos endpoint a cluster "
+            "would be needed before any pilot test could run. Recorded as not-run, never a score."
+        ),
     },
     "agentgateway": {
         "name": "agentgateway",

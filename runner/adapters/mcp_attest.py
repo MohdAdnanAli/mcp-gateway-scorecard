@@ -106,6 +106,28 @@ class McpAttestAdapter(Adapter):
         return AdapterResult(rows=rows, run_status=status, notes=notes,
                              command=" ".join(cmd), version=version)
 
+    @staticmethod
+    def report_from(out_file: Path) -> dict | None:
+        """The harness's JSON report, or None when stdout carried none.
+
+        attest 1.3.2 prints the report to stdout and then a human line
+        ("wrote 7 evidence record(s) to ..."), so the object has to be read with
+        raw_decode from the first brace. json.loads fails on that trailing line,
+        which is why the first run of this adapter reported "stdout is not JSON"
+        for every test that actually ran.
+        """
+        if not out_file.exists():
+            return None
+        text = out_file.read_text(encoding="utf-8", errors="replace")
+        start = text.find("{")
+        if start < 0:
+            return None
+        try:
+            data, _end = json.JSONDecoder().raw_decode(text[start:])
+        except json.JSONDecodeError:
+            return None
+        return data if isinstance(data, dict) else None
+
     def parse(self, out_file: Path, log_file: Path, exit_code: int) -> tuple[list[dict], list[str], str]:
         notes = [f"attest exit code {exit_code} (0 clean, 1 blocking finding, 2 bad input)"]
         text = out_file.read_text(encoding="utf-8").strip() if out_file.exists() else ""
@@ -114,25 +136,24 @@ class McpAttestAdapter(Adapter):
                          detail="attest produced no stdout; raw log kept",
                          raw_log_path=str(log_file), source=self.source)],
                     notes, "failed")
-        try:
-            data = json.loads(text)
-        except json.JSONDecodeError:
+        data = self.report_from(out_file)
+        if data is None:
             return ([row("ATTEST-OUTPUT-002", "error", name="Unreadable output",
-                         detail="attest stdout is not JSON; raw log kept",
+                         detail="attest stdout carries no JSON report; raw log kept",
                          raw_log_path=str(log_file), source=self.source)],
                     notes, "failed")
 
+        # 1.3.2 reports violations only: a rule that found nothing emits no row,
+        # and a rule it could not run is named in "skipped". Both lists are read;
+        # silence is not turned into a pass here.
         items = None
-        if isinstance(data, list):
-            items = data
-        elif isinstance(data, dict):
-            for key in ("results", "rules", "findings", "checks"):
-                if isinstance(data.get(key), list):
-                    items = data[key]
-                    break
-        if not items:
+        for key in ("results", "rules", "findings", "checks"):
+            if isinstance(data.get(key), list):
+                items = data[key]
+                break
+        if items is None:
             return ([row("ATTEST-OUTPUT-003", "error", name="Unrecognised output shape",
-                         detail=("No results list in attest output. Add the real field names to "
+                         detail=("No findings list in attest output. Add the real field names to "
                                  "McpAttestAdapter.parse; raw output is kept."),
                          raw_log_path=str(log_file), source=self.source)],
                     notes, "failed")
@@ -143,7 +164,8 @@ class McpAttestAdapter(Adapter):
             if not isinstance(item, dict):
                 unmapped += 1
                 continue
-            rule_id = str(item.get("id") or item.get("rule") or item.get("rule_id") or f"item-{i}")
+            rule_id = str(item.get("check") or item.get("id") or item.get("rule")
+                          or item.get("rule_id") or f"item-{i}")
             raw_result = next((str(item[k]).lower() for k in _RESULT_KEYS if k in item), None)
             mapped = {"pass": "pass", "fail": "fail", "error": "error", "skip": "skip"}.get(
                 "pass" if raw_result in _PASS else
@@ -168,7 +190,13 @@ class McpAttestAdapter(Adapter):
                             severity=item.get("severity"), raw_log_path=str(log_file),
                             source=self.source))
 
+        skipped = [str(s) for s in data.get("skipped") or []]
+        for i, entry in enumerate(skipped, start=1):
+            rows.append(row(f"ATTEST-SKIPPED-{i:02d}", "skip", name="the harness skipped this",
+                            detail=entry, raw_log_path=str(log_file), source=self.source))
+        notes.append(f"{len(data.get('findings') or [])} finding(s), {len(skipped)} skipped, "
+                     f"{data.get('calls')} call(s)")
         if unmapped:
             notes.append(f"{unmapped} row(s) could not be mapped; see the raw log")
-        notes.append("pass rows reflect what the harness reported, not what it did not report")
+        notes.append("attest reports violations only: a rule with no finding is not a row here")
         return rows, notes, ("partial" if unmapped else "completed")

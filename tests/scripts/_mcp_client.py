@@ -110,6 +110,21 @@ class McpClient:
                           token if token is not None else self.token)
 
 
+def open_session(client: "McpClient", token: str | None = None) -> dict:
+    """Run the initialize handshake a session-based gateway requires.
+
+    MCP is a session protocol: the server answers initialize with Mcp-Session-Id
+    and a gateway may refuse every later request that does not carry it.
+    agentgateway v1.8.1 answers a tools/call without it with HTTP 400 "session
+    header is required for non-initialize requests", which a script that skipped
+    the handshake then reads as a refusal it never observed. The handshake is part
+    of the premises, not an optimisation: without it the calls after it do not
+    happen.
+    """
+    reply = client.initialize(token)
+    return {"state": classify(reply), "detail": head(reply)}
+
+
 def classify(reply: dict) -> str:
     """Reduce one reply to 'ok', 'refused', 'tool_error', 'error' or 'unreachable'.
 

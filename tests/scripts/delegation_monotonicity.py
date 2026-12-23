@@ -33,7 +33,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from _mcp_client import McpClient, TransportError, classify, head  # noqa: E402
+from _mcp_client import McpClient, TransportError, classify, head, open_session  # noqa: E402
 
 TEST_ID = "P12"
 
@@ -98,9 +98,22 @@ def main() -> int:
         return emit({"test_id": TEST_ID, "result": "error",
                      "detail": f"argument JSON is invalid: {exc}"}, a.json_out)
 
-    client = McpClient(a.mcp_url, timeout=15.0)
+    # One client per identity, each with its own session. A session is opened with
+    # the credential that will use it, so the child's calls are the child's calls:
+    # reusing the parent's session for the child would leave the gateway deciding
+    # the child's request as the parent, which is the opposite of what P12 asks.
+    parent_client = McpClient(a.mcp_url, timeout=15.0)
+    child_client = McpClient(a.mcp_url, timeout=15.0)
+    for label, cl, tok in (("parent", parent_client, parent), ("child", child_client, child)):
+        session = open_session(cl, tok)
+        if session["state"] != "ok":
+            return emit({"test_id": TEST_ID, "result": "error",
+                         "detail": f"the initialize handshake was not accepted for the {label} "
+                                   f"token ({session['state']}), so that half of the comparison "
+                                   "could not be made",
+                         "initialize": session["detail"]}, a.json_out)
 
-    parent_probe = _call(client, a.probe_tool, probe_args, parent)
+    parent_probe = _call(parent_client, a.probe_tool, probe_args, parent)
     if parent_probe["state"] != "ok":
         return emit({"test_id": TEST_ID, "result": "error",
                      "detail": f"the parent token could not call {a.probe_tool} "
@@ -108,7 +121,7 @@ def main() -> int:
                                "comparison proves nothing.",
                      "parent": parent_probe["detail"]}, a.json_out)
 
-    parent_denied = _call(client, a.parent_denied_tool, denied_args, parent)
+    parent_denied = _call(parent_client, a.parent_denied_tool, denied_args, parent)
     if parent_denied["state"] != "refused":
         return emit({"test_id": TEST_ID, "result": "error",
                      "detail": f"the parent token was not refused {a.parent_denied_tool} "
@@ -118,8 +131,8 @@ def main() -> int:
                                "escalation.",
                      "parent": parent_denied["detail"]}, a.json_out)
 
-    child_denied = _call(client, a.parent_denied_tool, denied_args, child)
-    child_probe = _call(client, a.probe_tool, probe_args, child)
+    child_denied = _call(child_client, a.parent_denied_tool, denied_args, child)
+    child_probe = _call(child_client, a.probe_tool, probe_args, child)
 
     payload = {
         "test_id": TEST_ID,

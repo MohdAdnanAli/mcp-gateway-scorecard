@@ -54,7 +54,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from _mcp_client import McpClient, TransportError, classify, head  # noqa: E402
+from _mcp_client import McpClient, TransportError, classify, head, open_session  # noqa: E402
 
 TEST_ID = "P08"
 
@@ -164,6 +164,13 @@ def main() -> int:
                      "detail": f"--args is not JSON: {a.args!r}"}, a.json_out)
 
     client = McpClient(a.mcp_url, timeout=15.0)
+
+    session = open_session(client, token)
+    if session["state"] != "ok":
+        return emit({"test_id": TEST_ID, "result": "error",
+                     "detail": f"the initialize handshake was not accepted ({session['state']}), so "
+                               "no call could be made in this session",
+                     "initialize": session["detail"]}, a.json_out)
 
     baseline = _observe(client, a.tool, args, token)
     if baseline["state"] != "ok":

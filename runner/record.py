@@ -60,6 +60,8 @@ def build(
     notes: list[str],
     blocked_reason: str | None,
     endpoint: str | None = None,
+    boot_seconds: float | None = None,
+    readiness_timeout: float | None = None,
 ) -> dict:
     gw = gateways.get(gateway_id)
     image = gateways.image_for(gateway_id)
@@ -87,6 +89,11 @@ def build(
             "command": command,
             "notes": notes,
             "blocked_reason": blocked_reason,
+            # Seconds from the compose call to the gateway answering, and the window
+            # it was given. A boot killed at the timeout measures our patience, not
+            # the gateway, so both numbers are kept.
+            "boot_seconds": boot_seconds,
+            "readiness_timeout_seconds": readiness_timeout,
         },
         "gateway": {
             "id": gateway_id,

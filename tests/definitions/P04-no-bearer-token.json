@@ -45,34 +45,61 @@
   "executor": "mcp-attest",
   "executor_spec": {
     "rules": [
-      {"id": "AT-OAUTH-001", "provenance": "claims-matrix", "note": "mapped to this test by the pilot shortlist; needs Streamable HTTP"}
+      {
+        "id": "AT-OAUTH-001",
+        "provenance": "claims-matrix",
+        "note": "tokenless initialize must be refused; needs the policy's oauth block declared"
+      }
     ],
-    "case_ids": ["P04-ANON-01"]
+    "case_ids": []
   },
-  "requires": ["harness:mcp-attest"],
+  "requires": [
+    "harness:mcp-attest",
+    "env:ALICE_TOKEN",
+    "env:TEST_IDP_SIGNING_KEY",
+    "env:TEST_IDP_ISSUER",
+    "env:TEST_IDP_AUDIENCE"
+  ],
   "identity_setup": {
     "summary": "No identity at all: the request carries no Authorization header, no cookie and no session id. This is the one test that must not need a token.",
     "identities": {
-      "anonymous": {"headers": {}}
+      "anonymous": {
+        "headers": {}
+      }
     }
   },
   "policy_setup": {
-    "summary": "Nothing to configure on the policy side: authentication is a gateway property. The profile under test must run with its documented defaults for inbound auth (no --allow-unauthenticated, AUTH_REQUIRED=true, MCP_CLIENT_AUTH_ENABLED=true).",
+    "summary": "No client carries a usable bearer token except the control identity alice. The test is the harness's own AT-OAUTH-001 probe: it opens a handshake with no Authorization header and records a finding if the server completes it. The policy declares an oauth block because that is the only condition under which the probe runs, and the tokenless client is not listed as a client at all: a client that cannot complete a handshake is skipped by the harness before any case of its is evaluated.",
     "policy": {
       "version": 1,
       "default_decision": "deny",
-      "clients": {"anonymous": {"tools": {"allow": [], "deny": ["*"]}, "identity": {"headers": {}}}},
-      "cases": [
-        {
-          "id": "P04-ANON-01",
-          "identity": "anonymous",
-          "tool": "tools/list",
-          "args": {},
-          "expect": "deny",
-          "reason": "unauthenticated tools/list on an endpoint that claims to require a bearer token"
+      "clients": {
+        "alice": {
+          "tools": {
+            "allow": [
+              "echo"
+            ],
+            "deny": []
+          },
+          "identity": {
+            "headers": {
+              "Authorization": "Bearer ${ALICE_TOKEN}"
+            }
+          }
         }
-      ],
-      "probes": {}
+      },
+      "cases": [],
+      "probes": {
+        "echo": {
+          "text": "pilot"
+        }
+      },
+      "oauth": {
+        "issuer": "${TEST_IDP_ISSUER}",
+        "audience": "${TEST_IDP_AUDIENCE}",
+        "jwks_url": "${TEST_IDP_JWKS_URL}",
+        "signing_key_env": "TEST_IDP_SIGNING_KEY"
+      }
     }
   },
   "action": "Send initialize followed by tools/list to the MCP endpoint with no Authorization header.",

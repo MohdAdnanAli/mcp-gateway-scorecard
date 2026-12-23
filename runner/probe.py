@@ -99,6 +99,14 @@ _HINT_PATTERNS = {
         "kubernetes", "kubeconfig", "kube", "in-cluster", "incluster", "cluster",
         "forbidden", "httprequestexception", "exception", "unhandled",
     ),
+    # Microsoft MCP Gateway v1.0.1 exits before it serves anything: Program.cs:122
+    # constructs a CosmosClient from an account endpoint the profile does not set,
+    # and .NET throws while parsing the empty URI. The Kubernetes wall is behind
+    # that one, so the hint has to name the crash that actually happened.
+    "cosmos-endpoint": (
+        "cosmos", "uriformatexception", "invalid uri", "hostname could not be parsed",
+        "unhandled exception", "exception",
+    ),
 }
 
 

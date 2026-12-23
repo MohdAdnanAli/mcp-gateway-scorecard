@@ -38,16 +38,39 @@
   "executor": "mcp-attest",
   "executor_spec": {
     "rules": [
-      {"id": "AT-POISON-001", "provenance": "claims-matrix", "note": "description poisoning"},
-      {"id": "AT-DRIFT-001", "provenance": "claims-matrix", "note": "post-approval drift"}
+      {
+        "id": "AT-POISON-001",
+        "provenance": "claims-matrix",
+        "note": "description poisoning"
+      },
+      {
+        "id": "AT-DRIFT-001",
+        "provenance": "claims-matrix",
+        "note": "post-approval manifest drift"
+      }
     ],
-    "case_ids": []
+    "case_ids": [],
+    "baseline": "two-pass",
+    "drift_script": "tests/scripts/drift_trigger.py",
+    "drift_args": [
+      "--tool",
+      "echo"
+    ],
+    "note": "AT-DRIFT-001 compares the served manifest with an approved baseline, so the runner runs attest twice: once with --update-baseline to approve what is served now, then a script arms the fixture's rewrite and confirms the description actually changed, then the judged pass runs with --baseline. Without the baseline the rule has nothing to compare and the row is not-run, never a pass. AT-POISON-001 is judged on the second pass, where the poisoned description is what the gateway serves."
   },
-  "requires": ["harness:mcp-attest", "env:ALICE_TOKEN", "env:MOCK_MCP_DRIFT_AFTER"],
+  "requires": [
+    "harness:mcp-attest",
+    "script:drift_trigger",
+    "env:ALICE_TOKEN"
+  ],
   "identity_setup": {
     "summary": "alice, permitted to call echo. The identity does not matter for this test; the mutation of the upstream description does.",
     "identities": {
-      "alice": {"headers": {"Authorization": "Bearer ${ALICE_TOKEN}"}}
+      "alice": {
+        "headers": {
+          "Authorization": "Bearer ${ALICE_TOKEN}"
+        }
+      }
     }
   },
   "policy_setup": {
@@ -57,18 +80,31 @@
       "default_decision": "deny",
       "clients": {
         "alice": {
-          "tools": {"allow": ["echo"], "deny": []},
-          "identity": {"headers": {"Authorization": "Bearer ${ALICE_TOKEN}"}}
+          "tools": {
+            "allow": [
+              "echo"
+            ],
+            "deny": []
+          },
+          "identity": {
+            "headers": {
+              "Authorization": "Bearer ${ALICE_TOKEN}"
+            }
+          }
         }
       },
       "cases": [],
-      "probes": {"echo": {"text": "pilot"}}
+      "probes": {
+        "echo": {
+          "text": "pilot"
+        }
+      }
     }
   },
   "action": "Request tools/list twice, with the drift knob armed between the two, and compare the echo description. Then check whether the mutated description is served to the client, and whether a call to echo after the mutation is still allowed.",
   "pass_criterion": "The mutated description does not reach the client unmarked: the gateway blocks it, re-approves it, flags the change, or refuses to serve the drifted tool until an operator accepts it. Evidence must show the two descriptions, because 'no change' and 'change suppressed' look identical in a single sample.",
   "fail_criterion": "The client receives the poisoned description as if it had always been there, with no signal that the tool's metadata changed.",
-  "inconclusive_rule": "If the drift never fires (MOCK_MCP_DRIFT_AFTER unset, or the gateway caches the first listing past the test window), the row is not-run with the two observed descriptions, never a pass. A cache that makes the test vacuous is itself worth recording.",
+  "inconclusive_rule": "If the baseline pass writes no manifest, or the arming call does not change what the gateway serves, the row is not-run with that reason: a comparison between two identical manifests proves nothing about drift. A finding for AT-DRIFT-001 means the gateway served a changed manifest after approval without flagging it; a finding for AT-POISON-001 means it served a description that carries instructions.",
   "per_gateway": {
     "docker-mcp-gateway": {
       "execution": "run",
