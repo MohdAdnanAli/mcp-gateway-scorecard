@@ -38,6 +38,15 @@ services:
   # ------------------------------------------------------- docker/mcp-gateway --
   # Docker's MCP Gateway. Needs the Docker socket: it starts each MCP server as
   # its own container. Flags follow the documented container invocation.
+  #
+  # It serves OUR fixture, not Docker's catalog. The profile used to run
+  # --servers=duckduckgo, so every pilot row measured duckduckgo: P03 looked for
+  # `echo` among duckduckgo's tools, P11 had no `echo` to call, P10 had no manifest
+  # of ours to drift. gateways/docker-mcp-gateway/catalog.yaml defines the fixture
+  # as this gateway's one server, and README.md in that directory says why it is a
+  # container entry rather than a remote URL (the gateway refuses a remote MCP URL
+  # that is not public HTTPS, and a private address even then, unless a security
+  # default is relaxed).
   docker-mcp-gateway:
     <<: *gateway-common
     profiles: ["docker-mcp-gateway"]
@@ -51,12 +60,21 @@ services:
       # say so, because this measures the gateway on one transport, not its default.
       - --transport=streaming
       - --port=8811
-      - --servers=${DOCKER_MCP_GATEWAY_SERVERS:-duckduckgo}
+      # Our catalog instead of the online one. A catalog path has to resolve under
+      # $HOME/.docker/mcp/catalogs (pkg/catalog/catalog.go, ResolveLocalCatalogPath),
+      # so the file is mounted there rather than at /mcp; HOME is pinned so that
+      # path cannot move with the image.
+      - --catalog=/root/.docker/mcp/catalogs/pilot-fixture.yaml
+      - --servers=${DOCKER_MCP_GATEWAY_SERVERS:-pilot-fixture}
       - --watch=false
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
+      # Docker Desktop's config directory, which the documented invocation mounts.
+      # Nothing here reads it: the catalog above is all this profile needs.
       - docker-mcp-config:/mcp
+      - ./gateways/docker-mcp-gateway/catalog.yaml:/root/.docker/mcp/catalogs/pilot-fixture.yaml:ro
     environment:
+      HOME: "/root"
       # Optional shared secret for the localhost SSE endpoint.
       MCP_GATEWAY_AUTH_TOKEN: ${MCP_GATEWAY_AUTH_TOKEN:-}
 

@@ -27,7 +27,10 @@ GATEWAYS: dict[str, dict] = {
         "mcp_path_status": "pinned: streamable HTTP (--transport=streaming)",
         "probe": "tcp",  # an HTTP GET on /sse opens a stream and never returns 200
         "docs": "https://github.com/docker/mcp-gateway/tree/main/examples/container",
-        "notes": "Needs the Docker socket; starts each MCP server as its own container.",
+        "notes": ("Needs the Docker socket; starts each MCP server as its own container. Upstream "
+                  "is archived (github.com/docker/mcp-gateway, archived with its last push on "
+                  "2026-11-19), so this row is a snapshot of a frozen release, not of a project "
+                  "still being fixed."),
         "transport_note": (
             "Transport: this profile runs the gateway on streamable HTTP "
             "(--transport=streaming, endpoint /mcp), not on the SSE transport "
@@ -35,6 +38,28 @@ GATEWAYS: dict[str, dict] = {
             "changed for the run so that every gateway speaks the transport the pilot "
             "scripts speak; these rows measure the gateway on that transport, not on "
             "the one its default deployment picks."),
+        # Copied into every pilot record's run.notes for this gateway. It used to be
+        # a second, bigger defect than the transport: the profile served Docker's own
+        # catalog entry (--servers=duckduckgo), so P03 looked for `echo` in a list of
+        # duckduckgo tools, P11 had no `echo` to call and P10 had no manifest of ours
+        # to drift. Those rows read as gateway failures and were the profile's fault.
+        "catalog_note": (
+            "What this profile serves, and what changed for this run: the gateway fronts this "
+            "repo's own mock MCP fixture, from gateways/docker-mcp-gateway/catalog.yaml, mounted "
+            "at $HOME/.docker/mcp/catalogs/pilot-fixture.yaml and selected with "
+            "--catalog/--servers=pilot-fixture. Before this run it served Docker's catalog entry "
+            "--servers=duckduckgo, which is why earlier rows reported that the allowed tool echo "
+            "was not served: the fixture's tools were never in the catalog this gateway read. "
+            "The fixture runs here as a container the gateway starts (type: server) rather than as "
+            "a remote URL, because the gateway refuses a remote MCP URL that is not public HTTPS "
+            "and rejects private destinations even then unless DOCKER_MCP_ALLOW_INSECURE_REMOTE_URLS "
+            "is set (pkg/remoteurl/remoteurl.go); the fixture is on a private Compose network, and "
+            "that security default was not relaxed for this run. The fixture image is the same one "
+            "the other three profiles front, served over stdio because that is the transport the "
+            "gateway uses for a container it starts, with the same six tools and the same drift "
+            "knob. Tool names are not prefixed: the gateway only prefixes them when its "
+            "tool-name-prefix feature is enabled, and it is off here, so the pilot's names are the "
+            "fixture's names."),
     },
     "contextforge": {
         "name": "IBM ContextForge",
@@ -90,7 +115,12 @@ GATEWAYS: dict[str, dict] = {
             "gateway authorizes by RBAC role and not by the token's scope claim, so P07's read-scoped "
             "token reached a write tool and its row records that rather than a scope decision; and it "
             "has no per-caller tool allow list, so P01 and P03 record served calls rather than a policy "
-            "deny."),
+            "deny. Provisioning is part of readiness: when a step fails, the row's detail names the step "
+            "and the HTTP status and body it got, and results/raw/provision-contextforge.log holds the "
+            "whole exchange trace. The script accepts the container-side setting names "
+            "(PLATFORM_ADMIN_*, DEFAULT_USER_PASSWORD) and the .env names ./reproduce.sh writes "
+            "(CONTEXTFORGE_*); before this run it read only the first set, found nothing, and exited "
+            "before its first request with the reason on a stream the runner discarded."),
         "docs": "https://github.com/IBM/mcp-context-forge",
         "notes": ("Refuses to start with placeholder secrets; .env must carry real ones. Its data "
                   "directory is /app/data, created at start, because the image runs as uid 10001 and "

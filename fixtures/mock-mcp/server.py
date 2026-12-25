@@ -5,6 +5,13 @@ Model Context Protocol for a gateway to list and call tools:
 
     initialize, notifications/initialized, tools/list, tools/call, ping
 
+MOCK_MCP_TRANSPORT=stdio serves the same dispatch as line-delimited JSON-RPC on
+stdin/stdout instead. That exists for one gateway: the Docker MCP Gateway starts
+each MCP server as its own container and talks stdio to it, and it refuses a
+remote MCP URL that is not public HTTPS, so its profile runs this fixture image
+as a server rather than pointing at the HTTP one. Same tools, same drift
+arming, same fake credential; only the wire differs.
+
 It is NOT a spec-complete MCP implementation: no SSE stream, no resource or
 prompt support, no protocol version negotiation beyond echoing a version, no
 OAuth discovery. Its job is to give each gateway under test something real to
@@ -27,6 +34,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = int(os.environ.get("MOCK_MCP_PORT", "8931"))
 TOKEN = os.environ.get("MOCK_MCP_TOKEN", "").strip()
+TRANSPORT = os.environ.get("MOCK_MCP_TRANSPORT", "http").strip().lower()
 PROTOCOL_VERSION = "2025-06-18"
 SESSION_HEADER = "Mcp-Session-Id"
 # Two ways to rewrite echo's description, and only one of them may be active.
@@ -238,12 +246,51 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, {"jsonrpc": "2.0", "id": msg_id, "result": result}, session)
 
 
-def main() -> None:
-    server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
-    mode = ("armed by a tools/call carrying scorecard_drift" if DRIFT_ON_CALL
+def drift_mode() -> str:
+    return ("armed by a tools/call carrying scorecard_drift" if DRIFT_ON_CALL
             else f"after {DRIFT_AFTER} list calls" if DRIFT_AFTER else "off")
-    print(f"mock-mcp listening on 0.0.0.0:{PORT} (auth={'on' if TOKEN else 'off'}, drift={mode})",
-          flush=True)
+
+
+def serve_stdio() -> None:
+    """Line-delimited JSON-RPC on stdin/stdout: the MCP stdio transport.
+
+    The client is the gateway's own container runner, so a stray print on stdout
+    would corrupt its decoder: the banner and anything else goes to stderr, and
+    stdout carries one JSON object per line and nothing else.
+    """
+    print(f"mock-mcp stdio (drift={drift_mode()})", file=sys.stderr, flush=True)
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            msg = json.loads(line)
+        except json.JSONDecodeError:
+            out = {"jsonrpc": "2.0", "id": None,
+                   "error": {"code": -32700, "message": "parse error"}}
+        else:
+            msg_id = msg.get("id") if isinstance(msg, dict) else None
+            if msg_id is None:
+                continue  # a notification (notifications/initialized): no reply
+            method = str(msg.get("method") or "")
+            try:
+                result = dispatch(method, msg.get("params") or {})
+            except KeyError:
+                out = {"jsonrpc": "2.0", "id": msg_id,
+                       "error": {"code": -32601, "message": f"method not found: {method}"}}
+            else:
+                out = {"jsonrpc": "2.0", "id": msg_id, "result": result}
+        sys.stdout.write(json.dumps(out) + "\n")
+        sys.stdout.flush()
+
+
+def main() -> None:
+    if TRANSPORT == "stdio":
+        serve_stdio()
+        return
+    server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
+    print(f"mock-mcp listening on 0.0.0.0:{PORT} (auth={'on' if TOKEN else 'off'}, "
+          f"drift={drift_mode()})", flush=True)
     server.serve_forever()
 
 

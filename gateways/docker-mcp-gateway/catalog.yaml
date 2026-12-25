@@ -1,0 +1,52 @@
+# Catalog for the Docker MCP Gateway profile: one server, this repo's fixture.
+#
+# Why a catalog at all: the profile used to run --servers=duckduckgo, which serves
+# an entry from Docker's own online catalog. Every pilot row then measured
+# duckduckgo instead of our fixture - P03 looked for `echo` in a list of duckduckgo
+# tools, P11 had no `echo` to call and no `refund_order` to be refused, and P10 had
+# no manifest of ours to drift. Those rows read as gateway failures and were ours.
+# With this catalog the gateway serves the same six tools as the other three
+# profiles, under the same names (the gateway does not prefix tool names unless
+# its tool-name-prefix feature is on, and it is off here).
+#
+# Why type: server (a container the gateway starts) and not type: remote (a URL to
+# the HTTP fixture): the gateway will not talk to a remote MCP URL that is not
+# public HTTPS. pkg/remoteurl/remoteurl.go requires https, and rejects private and
+# loopback destinations, unless DOCKER_MCP_ALLOW_INSECURE_REMOTE_URLS is set; our
+# fixture is http://mock-mcp:8931/mcp on a private Compose network. Setting that
+# variable would relax a security default to make our fixture reachable, which this
+# scorecard does not do. Running the same fixture image as a container is the
+# gateway's own native mode and relaxes nothing.
+#
+# The fixture therefore speaks stdio here: MOCK_MCP_TRANSPORT=stdio makes
+# fixtures/mock-mcp/server.py serve the same JSON-RPC dispatch over stdin/stdout
+# instead of HTTP. Same tools, same drift arming, same fake credential.
+#
+# The image is the one compose.yaml builds for the mock-mcp service, so it exists
+# on the host before this profile starts (mock-mcp has no profile of its own). The
+# gateway runs it with --pull never and finds it locally; it is not a docker.io/mcp
+# image, so its signature verification does not apply to it.
+
+name: scorecard-pilot
+displayName: MCP Gateway Scorecard pilot fixture
+
+registry:
+  pilot-fixture:
+    name: pilot-fixture
+    type: server
+    title: Scorecard mock MCP fixture
+    description: >-
+      The scorecard's own MCP fixture, served here so this gateway fronts the same
+      tools as the other three profiles.
+    image: mcp-gateway-scorecard/mock-mcp:0.1.0
+    env:
+      # Serve over stdio: the gateway starts this image as a container and talks
+      # stdio to it (pkg/gateway/clientpool.go, NewStdioCmdClient).
+      - name: MOCK_MCP_TRANSPORT
+        value: stdio
+      # P10's arming mode, the same default compose.yaml gives the HTTP fixture: a
+      # tools/call to echo carrying "scorecard_drift": true rewrites echo's
+      # description. It is on so P10 can make the change itself rather than racing a
+      # list counter.
+      - name: MOCK_MCP_DRIFT_ON_CALL
+        value: "1"

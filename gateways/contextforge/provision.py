@@ -29,9 +29,28 @@ What it does, in this order (every step observed against ContextForge 1.1.2):
 It prints one JSON object and exits non-zero when the gateway is not usable, so
 the runner can report that instead of running twelve cases against nothing.
 
+Every step says which step it is, and every failed step carries the HTTP status
+and response body it got. Two things are never written: a request body (the
+login body holds the admin password) and the body of a successful login (it
+holds the session token). A success line carries the status and the byte count.
+
+Settings arrive under two names, and both are accepted
+-----------------------------------------------------
+compose passes this gateway's settings into the *container* under the names
+ContextForge reads (PLATFORM_ADMIN_EMAIL, PLATFORM_ADMIN_PASSWORD,
+DEFAULT_USER_PASSWORD) from the values ./reproduce.sh writes into .env
+(CONTEXTFORGE_ADMIN_EMAIL, CONTEXTFORGE_ADMIN_PASSWORD,
+CONTEXTFORGE_DEFAULT_USER_PASSWORD). This script runs on the host, next to
+.env, so it sees only the second set. It used to read only the first, found no
+PLATFORM_ADMIN_PASSWORD, and exited before its first HTTP call - with the
+reason on stderr and an empty stdout, which the runner reported as
+"provisioning failed". SETTING_ALIASES below is the fix: each setting is looked
+up under every name it can arrive as, and the report records which name was
+used (never the value).
+
 Usage
     python3 gateways/contextforge/provision.py --base-url http://127.0.0.1:4444 \\
-        --env-file .env --token-env ALICE_TOKEN
+        --env-file .env --token-env ALICE_TOKEN [--log-file results/raw/provision-contextforge.log]
 
 Secrets are read from the environment (or --env-file) and never printed.
 """
@@ -39,11 +58,15 @@ Secrets are read from the environment (or --env-file) and never printed.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import pathlib
 import sys
+import time
+import traceback
 import urllib.error
+import urllib.parse
 import urllib.request
 
 DEFAULT_IDENTITIES = (
@@ -61,6 +84,67 @@ DEFAULT_UPSTREAM_NAME = "pilot-fixture"
 
 # Filled when the gateway lists tools but refuses a tools/call; reported, not fatal.
 CALL_REFUSAL: list[str] = []
+
+# Every name each setting is allowed to arrive under, in precedence order. The
+# first name is the one the container reads; the second is the one ./reproduce.sh
+# writes into .env for compose to map onto it. A value in the process
+# environment wins over the same name in .env; a name earlier in the tuple wins
+# over a later one regardless of where it was found.
+SETTING_ALIASES: dict[str, tuple[str, ...]] = {
+    "PLATFORM_ADMIN_EMAIL": ("PLATFORM_ADMIN_EMAIL", "CONTEXTFORGE_ADMIN_EMAIL"),
+    "PLATFORM_ADMIN_PASSWORD": ("PLATFORM_ADMIN_PASSWORD", "CONTEXTFORGE_ADMIN_PASSWORD"),
+    "DEFAULT_USER_PASSWORD": ("DEFAULT_USER_PASSWORD", "CONTEXTFORGE_DEFAULT_USER_PASSWORD"),
+}
+SETTING_DEFAULTS = {"PLATFORM_ADMIN_EMAIL": "admin@example.com"}
+
+# Which name each setting was resolved from, for the report. Names only: the
+# report is printed into the run log, so no value ever goes in here.
+SETTING_SOURCES: dict[str, str] = {}
+
+# One record per HTTP exchange, in order. Printed with the report, so a failure
+# can be read without re-running anything.
+EXCHANGES: list[dict] = []
+
+CURRENT_STEP = "startup"
+TRACE_PATH: pathlib.Path | None = None
+# How the .env looked, for a message that has to say where a setting was looked for.
+ENV_FILE_NOTE = "no --env-file was given"
+
+
+class ProvisionFailure(Exception):
+    """A step failed. Carries the step, the message, and the exchange that failed."""
+
+    def __init__(self, step: str, detail: str, http: dict | None = None) -> None:
+        super().__init__(detail)
+        self.step = step
+        self.detail = detail
+        self.http = http
+
+
+def trace(line: str) -> None:
+    """One line to stderr (which the runner forwards into scorecard-run.log) and to --log-file."""
+    sys.stderr.write(f"provision: {line}\n")
+    sys.stderr.flush()
+    if TRACE_PATH is not None:
+        try:
+            stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            with TRACE_PATH.open("a", encoding="utf-8") as handle:
+                handle.write(f"{stamp} {line}\n")
+        except OSError:
+            pass  # a trace file that cannot be written must not break provisioning
+
+
+@contextlib.contextmanager
+def step(name: str):
+    """Name the step being attempted, so anything that fails inside can say so."""
+    global CURRENT_STEP
+    previous = CURRENT_STEP
+    CURRENT_STEP = name
+    trace(f"step {name}")
+    try:
+        yield
+    finally:
+        CURRENT_STEP = previous
 
 
 def read_env_file(path: str | None) -> dict[str, str]:
@@ -81,16 +165,44 @@ def read_env_file(path: str | None) -> dict[str, str]:
 
 
 def setting(env: dict[str, str], name: str, default: str | None = None) -> str:
-    value = (os.environ.get(name) or env.get(name) or default or "").strip()
-    if not value:
-        raise SystemExit(f"provision: {name} is not set (environment or .env)")
-    return value
+    """Resolve one setting under every name it can arrive as, and record which one matched."""
+    names = SETTING_ALIASES.get(name, (name,))
+    if default is None:
+        default = SETTING_DEFAULTS.get(name)
+    for candidate in names:
+        from_env = (os.environ.get(candidate) or "").strip()
+        from_file = (env.get(candidate) or "").strip()
+        value = from_env or from_file
+        if value:
+            SETTING_SOURCES[name] = f"{candidate} (from {'environment' if from_env else '.env'})"
+            return value
+    if default is not None:
+        SETTING_SOURCES[name] = (f"built-in default {default!r} "
+                                 f"(looked for {', '.join(names)} in the environment and .env)")
+        return default
+    raise ProvisionFailure(
+        CURRENT_STEP,
+        (f"{name} is not set: looked for {', '.join(names)} in the environment and in the .env "
+         f"file ({ENV_FILE_NOTE}). ./reproduce.sh writes the CONTEXTFORGE_* names and compose maps "
+         f"them onto the container's PLATFORM_*/DEFAULT_USER_* names, so one of each pair has to "
+         f"reach here."),
+        None)
+
+
+def short(payload: dict | str, limit: int = 400) -> str:
+    text = payload if isinstance(payload, str) else json.dumps(payload)
+    return text[:limit]
 
 
 def request(method: str, url: str, *, body: dict | None = None,
             token: str | None = None, headers: dict | None = None,
             timeout: float = 20.0) -> tuple[int, dict | str]:
-    """One HTTP call. Returns (status, parsed body or raw text); never raises on 4xx."""
+    """One HTTP call. Returns (status, parsed body or raw text); never raises on 4xx.
+
+    Records the exchange and traces it. The request body is never traced (the
+    login body holds the admin password) and a 2xx response body is traced only
+    by size (the login response holds the session token).
+    """
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(url, data=data, method=method)
     req.add_header("Accept", "application/json, text/event-stream")
@@ -100,6 +212,7 @@ def request(method: str, url: str, *, body: dict | None = None,
         req.add_header("Authorization", f"Bearer {token}")
     for key, value in (headers or {}).items():
         req.add_header(key, value)
+    path = urllib.parse.urlsplit(url).path or "/"
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8", "replace")
@@ -108,37 +221,56 @@ def request(method: str, url: str, *, body: dict | None = None,
         raw = exc.read().decode("utf-8", "replace")
         status = exc.code
     except (urllib.error.URLError, OSError) as exc:
+        # Not an HTTP answer at all: the gateway is not listening, or the socket died.
+        detail = f"{method} {path} -> no HTTP response: {type(exc).__name__}: {exc}"
+        EXCHANGES.append({"step": CURRENT_STEP, "method": method, "path": path,
+                          "status": 0, "body": f"{type(exc).__name__}: {exc}"})
+        trace(detail)
         return 0, f"{type(exc).__name__}: {exc}"
     try:
-        return status, json.loads(raw)
+        payload: dict | str = json.loads(raw)
     except json.JSONDecodeError:
-        return status, raw
+        payload = raw
+    ok = 200 <= status < 300
+    EXCHANGES.append({"step": CURRENT_STEP, "method": method, "path": path,
+                      "status": status, "body": None if ok else short(payload)})
+    if ok:
+        trace(f"{method} {path} -> {status} ({len(raw)} bytes)")
+    else:
+        trace(f"{method} {path} -> {status} {short(payload)}")
+    return status, payload
 
 
-def short(payload: dict | str, limit: int = 300) -> str:
-    text = payload if isinstance(payload, str) else json.dumps(payload)
-    return text[:limit]
+def http_failure(method: str, path: str, status: int, payload: dict | str) -> dict:
+    return {"method": method, "path": path, "status": status, "body": short(payload)}
 
 
-def login(base: str, env: dict[str, str]) -> tuple[str | None, str]:
-    email = setting(env, "PLATFORM_ADMIN_EMAIL", "admin@example.com")
+def login(base: str, env: dict[str, str]) -> str:
+    email = setting(env, "PLATFORM_ADMIN_EMAIL")
     password = setting(env, "PLATFORM_ADMIN_PASSWORD")
-    status, body = request("POST", f"{base}/auth/login", body={"email": email, "password": password})
+    status, body = request("POST", f"{base}/auth/login",
+                           body={"email": email, "password": password})
     if status != 200 or not isinstance(body, dict):
-        return None, f"login as {email} failed: HTTP {status} {short(body)}"
+        raise ProvisionFailure(
+            "login",
+            (f"login as {email} failed: HTTP {status} {short(body)}. ContextForge answers 401 for "
+             f"a wrong password, 422 when the address is not a valid email to its EmailStr check "
+             f"(.test, .invalid and .example as a TLD are special-use and refused), and 0 when the "
+             f"gateway is not listening"),
+            http_failure("POST", "/auth/login", status, body))
     token = body.get("access_token")
     if not token:
-        return None, f"login as {email} returned no access_token: {short(body)}"
-    return token, ""
+        raise ProvisionFailure("login", f"login as {email} returned no access_token: {short(body)}",
+                               http_failure("POST", "/auth/login", status, body))
+    return token
 
 
 def create_users(base: str, token: str, env: dict[str, str],
-                 identities: tuple[str, ...]) -> tuple[list[str], list[str], list[str]]:
-    """Create each identity. Returns (created, existing, errors)."""
+                 identities: tuple[str, ...]) -> tuple[list[str], list[str]]:
+    """Create each identity. Returns (created, existing); raises on a real failure."""
     password = setting(env, "DEFAULT_USER_PASSWORD")
     created: list[str] = []
     existing: list[str] = []
-    errors: list[str] = []
     for email in identities:
         status, body = request(
             "POST", f"{base}/auth/email/admin/users", token=token,
@@ -149,12 +281,14 @@ def create_users(base: str, token: str, env: dict[str, str],
         elif status in (400, 409) and "exist" in short(body).lower():
             existing.append(email)
         else:
-            errors.append(f"{email}: HTTP {status} {short(body)}")
-    return created, existing, errors
+            raise ProvisionFailure(
+                "create-users", f"creating {email} failed: HTTP {status} {short(body)}",
+                http_failure("POST", "/auth/email/admin/users", status, body))
+    return created, existing
 
 
-def ensure_team(base: str, token: str, name: str) -> tuple[str | None, str]:
-    """Create the team the pilot identities join; return its id."""
+def ensure_team(base: str, token: str, name: str) -> tuple[str, str]:
+    """Create the team the pilot identities join; return (id, note)."""
     status, body = request("GET", f"{base}/teams", token=token)
     if status == 200:
         teams = body if isinstance(body, list) else (body or {}).get("teams") or []
@@ -169,12 +303,16 @@ def ensure_team(base: str, token: str, name: str) -> tuple[str | None, str]:
         team_id = body.get("id") or (body.get("team") or {}).get("id")
         if team_id:
             return str(team_id), "created"
-        return None, f"team created but no id in the reply: {short(body)}"
-    return None, f"creating team {name} failed: HTTP {status} {short(body)}"
+        raise ProvisionFailure("create-team",
+                               f"team created but no id in the reply: HTTP {status} {short(body)}",
+                               http_failure("POST", "/teams/", status, body))
+    raise ProvisionFailure("create-team",
+                           f"creating team {name} failed: HTTP {status} {short(body)}",
+                           http_failure("POST", "/teams/", status, body))
 
 
 def ensure_members(base: str, token: str, team_id: str,
-                   identities: tuple[str, ...], role: str = "member") -> tuple[list[str], str]:
+                   identities: tuple[str, ...], role: str = "member") -> list[str]:
     """Put each identity in the team. Already a member is not an error."""
     added: list[str] = []
     for email in identities:
@@ -185,12 +323,14 @@ def ensure_members(base: str, token: str, team_id: str,
         elif "exist" in short(body).lower() or status == 409:
             added.append(email)
         else:
-            return added, f"adding {email} to the team failed: HTTP {status} {short(body)}"
-    return added, ""
+            raise ProvisionFailure(
+                "create-team", f"adding {email} to the team failed: HTTP {status} {short(body)}",
+                http_failure("POST", f"/teams/{team_id}/members", status, body))
+    return added
 
 
 def grant_execute_role(base: str, token: str, identities: tuple[str, ...],
-                       team_id: str | None = None) -> tuple[list[str], str]:
+                       team_id: str | None = None) -> list[str]:
     """Give each identity the role that lets it execute a tool, idempotently.
 
     A user created through /auth/email/admin/users lands with the gateway's
@@ -208,7 +348,9 @@ def grant_execute_role(base: str, token: str, identities: tuple[str, ...],
     """
     status, body = request("GET", f"{base}/rbac/roles", token=token)
     if status != 200 or not isinstance(body, (list, dict)):
-        return [], f"listing roles failed: HTTP {status} {short(body)}"
+        raise ProvisionFailure("grant-execute-role",
+                               f"listing roles failed: HTTP {status} {short(body)}",
+                               http_failure("GET", "/rbac/roles", status, body))
     roles = body if isinstance(body, list) else (body.get("roles") or [])
     # The built-in roles that carry tools.execute (developer, team_admin) are
     # team-scoped: granted with scope=global they are either rejected (400) or
@@ -231,7 +373,9 @@ def grant_execute_role(base: str, token: str, identities: tuple[str, ...],
             roles = body if isinstance(body, list) else (body or {}).get("roles") or []
             role = next((r for r in roles if isinstance(r, dict) and r.get("name") == wanted), None)
         if not role:
-            return [], f"creating the {wanted} role failed: HTTP {status} {short(body)}"
+            raise ProvisionFailure("grant-execute-role",
+                                   f"creating the {wanted} role failed: HTTP {status} {short(body)}",
+                                   http_failure("POST", "/rbac/roles", status, body))
     role_id = role.get("id")
     granted: list[str] = []
     for email in identities:
@@ -246,17 +390,19 @@ def grant_execute_role(base: str, token: str, identities: tuple[str, ...],
         # default global platform_viewer role and is refused), while the same role
         # granted globally is accepted. The grant is therefore global, and the run
         # notes say so.
-        body_out = {"role_id": role_id, "scope": "global"}
         status, body = request("POST", f"{base}/rbac/users/{email}/roles", token=token,
-                               body=body_out)
+                               body={"role_id": role_id, "scope": "global"})
         if status not in (200, 201):
-            return granted, f"assigning developer to {email} failed: HTTP {status} {short(body)}"
+            raise ProvisionFailure(
+                "grant-execute-role",
+                f"assigning {wanted} to {email} failed: HTTP {status} {short(body)}",
+                http_failure("POST", f"/rbac/users/{email}/roles", status, body))
         granted.append(email)
-    return granted, ""
+    return granted
 
 
 def register_upstream(base: str, token: str, name: str, url: str,
-                      description: str) -> tuple[dict | None, str]:
+                      description: str) -> tuple[dict, str]:
     """Register the fixture as an upstream MCP server, idempotently."""
     status, body = request("GET", f"{base}/gateways", token=token)
     if status == 200:
@@ -271,30 +417,39 @@ def register_upstream(base: str, token: str, name: str, url: str,
         return body, "registered"
     if status in (400, 409) and "exist" in short(body).lower():
         return {"name": name, "url": url}, "already registered"
-    return None, f"registering {name} at {url} failed: HTTP {status} {short(body)}"
+    raise ProvisionFailure(
+        "register-upstream", f"registering {name} at {url} failed: HTTP {status} {short(body)}",
+        http_failure("POST", "/gateways", status, body))
 
 
 def mcp_call(base: str, token: str, method: str, params: dict | None = None,
-             session: str | None = None) -> tuple[int, dict | str, dict]:
+             session: str | None = None) -> tuple[int, dict | str]:
     headers = {"Mcp-Session-Id": session} if session else {}
     body = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}
     return request("POST", f"{base}/mcp", body=body, token=token, headers=headers)
 
 
-def probe_tools(base: str, token: str) -> tuple[list[str], str]:
+def probe_tools(base: str, token: str) -> list[str]:
     """initialize then tools/list, exactly as the pilot's cases will."""
     status, body = mcp_call(base, token, "initialize", {
         "protocolVersion": "2025-06-18", "capabilities": {},
         "clientInfo": {"name": "scorecard-provision", "version": "0"}})
     if status != 200 or not isinstance(body, dict) or "result" not in body:
-        return [], f"initialize failed: HTTP {status} {short(body)}"
+        raise ProvisionFailure("tools-list", f"initialize failed: HTTP {status} {short(body)}",
+                               http_failure("POST", "/mcp", status, body))
     status, body = mcp_call(base, token, "tools/list")
     if status != 200 or not isinstance(body, dict):
-        return [], f"tools/list failed: HTTP {status} {short(body)}"
+        raise ProvisionFailure("tools-list", f"tools/list failed: HTTP {status} {short(body)}",
+                               http_failure("POST", "/mcp", status, body))
     tools = (body.get("result") or {}).get("tools") or []
     names = [t.get("name") for t in tools if isinstance(t, dict) and t.get("name")]
     if not names:
-        return [], ""
+        raise ProvisionFailure(
+            "tools-list",
+            (f"initialize succeeded but tools/list is empty (HTTP {status}): the gateway has no "
+             f"tool to serve. Either the upstream registration above did not reach the fixture, or "
+             f"this caller sees no server"),
+            http_failure("POST", "/mcp", status, body))
     # tools/list is not enough: a user can be allowed to read the list and refused
     # tools.execute, and that refusal arrives as JSON-RPC -32603 "Internal server
     # error", which a listing check never sees.
@@ -308,7 +463,95 @@ def probe_tools(base: str, token: str) -> tuple[list[str], str]:
             # permission to execute one (RBAC, tools.execute). That is a finding for
             # the rows to record, not a reason to call the gateway unusable.
             CALL_REFUSAL.append(f"tools/call to {probe} was refused: HTTP {status} {short(body)}")
-    return names, ""
+    return names
+
+
+def run(args, env: dict[str, str], identities: tuple[str, ...], report: dict) -> None:
+    """Every step, in order. Raises ProvisionFailure with the step and the exchange."""
+    base = args.base_url.rstrip("/")
+    with step("login"):
+        token = login(base, env)
+    report["steps"].append({"step": "login", "ok": True,
+                            "detail": f"platform admin session token for {SETTING_SOURCES.get('PLATFORM_ADMIN_EMAIL')}"})
+
+    with step("create-users"):
+        created, existing = create_users(base, token, env, identities)
+    report["users"] = {"created": created, "existing": existing}
+    report["steps"].append({"step": "create-users", "ok": True,
+                            "detail": f"{len(created)} created, {len(existing)} already present"})
+
+    team_id = None
+    if args.team:
+        with step("create-team"):
+            team_id, note = ensure_team(base, token, args.team)
+            added = ensure_members(base, token, team_id, identities)
+        report["team"] = {"name": args.team, "id": team_id, "members": added, "result": note}
+        report["steps"].append({"step": "create-team", "ok": True,
+                                "detail": f"{note}; {len(added)} members"})
+
+    if args.no_grant_role:
+        report["steps"].append({"step": "grant-execute-role", "ok": True,
+                                "detail": "skipped (--no-grant-role)"})
+        report["roles"] = {"granted": [], "skipped": True}
+    else:
+        with step("grant-execute-role"):
+            granted = grant_execute_role(base, token, identities, team_id)
+        report["roles"] = {"granted": granted}
+        report["steps"].append({"step": "grant-execute-role", "ok": True,
+                                "detail": f"pilot_executor role on {len(granted)} identities"})
+
+    if not args.no_upstream:
+        with step("register-upstream"):
+            upstream, note = register_upstream(
+                base, token, args.upstream_name, args.upstream_url,
+                "mock MCP fixture the scorecard's cases call")
+        report["upstream"] = {"name": args.upstream_name, "url": args.upstream_url,
+                              "result": note, "reachable": (upstream or {}).get("reachable")}
+        report["steps"].append({"step": "register-upstream", "ok": True, "detail": note})
+        if upstream.get("reachable") is False:
+            raise ProvisionFailure(
+                "register-upstream",
+                (f"{args.upstream_name} is registered but not reachable at {args.upstream_url}. "
+                 f"SSRF_ALLOW_PRIVATE_NETWORKS has to be true for a private Compose address, and "
+                 f"the fixture has to be up on the scorecard network"),
+                None)
+
+    token_value = (os.environ.get(args.token_env) or env.get(args.token_env) or "").strip()
+    if not token_value:
+        raise ProvisionFailure(
+            "tools-list",
+            (f"{args.token_env} is not set, so tools/list was not probed. The bootstrap mints the "
+             f"identity set into the runner's environment (tests/idp/mint.py); without it there is "
+             f"no token to check the served manifest with"),
+            None)
+
+    with step("tools-list"):
+        names = probe_tools(base, token_value)
+    report["tools"] = {"checked": True, "count": len(names), "names": names,
+                       "prefix": f"{args.upstream_name}-"}
+    report["steps"].append({"step": "tools-list", "ok": True,
+                            "detail": f"{len(names)} tools, namespaced {args.upstream_name}-*"})
+
+    if CALL_REFUSAL:
+        report["call_probe"] = {"ok": False, "detail": CALL_REFUSAL[0]}
+        report["steps"].append({"step": "tools-call", "ok": False, "detail": CALL_REFUSAL[0]})
+    else:
+        report["steps"].append({"step": "tools-call", "ok": True,
+                                "detail": "a tool call was served"})
+
+
+def fail(report: dict, failure: ProvisionFailure) -> int:
+    """Print the report and one line that names the step, the status and the body."""
+    report["ok"] = False
+    report["failed_step"] = failure.step
+    report["error"] = failure.detail
+    if failure.http:
+        report["http_failure"] = failure.http
+    report["steps"].append({"step": failure.step, "ok": False, "detail": failure.detail})
+    report["settings"] = SETTING_SOURCES
+    trace(f"FAILED at step {failure.step}: {failure.detail}")
+    print(json.dumps(report, indent=2))
+    return 1
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -326,124 +569,50 @@ def main(argv: list[str] | None = None) -> int:
                               "gateway puts its callers in a team; a caller on the default viewer "
                               "role alone cannot execute any tool"))
     parser.add_argument("--no-grant-role", action="store_true",
-                        help="do not assign the team_admin role; a plain team member cannot execute tools")
+                        help="do not assign the pilot_executor role; a plain team member cannot execute tools")
     parser.add_argument("--grant-role", action="store_true",
-                        help=("also assign the gateway's developer role, which carries tools.execute. "
-                              "Off by default: measured on 1.1.2, a user with that role and no team sees "
-                              "an empty tools/list, so it trades a refusal for a blind client. Left as a "
-                              "decision, not a default: see the note in the report"))
+                        help=("kept for compatibility; the pilot_executor role is granted unless "
+                              "--no-grant-role is given"))
     parser.add_argument("--no-upstream", action="store_true",
                         help="create the users only; do not register the fixture")
+    parser.add_argument("--log-file", default=None,
+                        help=("append the step and HTTP trace to this file. The runner points it at "
+                              "results/raw/provision-<gateway>.log so a failed run leaves the trace "
+                              "next to its records, not only in the run log"))
     args = parser.parse_args(argv)
 
+    global TRACE_PATH
+    if args.log_file:
+        TRACE_PATH = pathlib.Path(args.log_file)
+        try:
+            TRACE_PATH.parent.mkdir(parents=True, exist_ok=True)
+            TRACE_PATH.write_text(f"provision trace for {args.base_url}\n", encoding="utf-8")
+        except OSError as exc:
+            TRACE_PATH = None
+            trace(f"could not write the trace file: {exc}")
+
+    global ENV_FILE_NOTE
     base = args.base_url.rstrip("/")
     env = read_env_file(args.env_file)
+    if args.env_file:
+        ENV_FILE_NOTE = (f"{args.env_file}: {len(env)} settings"
+                         if env else f"{args.env_file} holds no settings")
     identities = tuple(args.identity) if args.identity else DEFAULT_IDENTITIES
-    report: dict = {"base_url": base, "ok": False, "steps": []}
+    report: dict = {"base_url": base, "ok": False, "steps": [], "http": EXCHANGES}
 
-    token, problem = login(base, env)
-    if not token:
-        report["error"] = problem
-        report["steps"].append({"step": "login", "ok": False, "detail": problem})
-        print(json.dumps(report, indent=2))
-        return 1
-    report["steps"].append({"step": "login", "ok": True,
-                            "detail": "platform admin session token"})
+    try:
+        run(args, env, identities, report)
+    except ProvisionFailure as failure:
+        return fail(report, failure)
+    except Exception:  # noqa: BLE001 - an unexpected error is still a failure that must say so
+        last = traceback.format_exc().strip().splitlines()
+        return fail(report, ProvisionFailure(
+            CURRENT_STEP, f"unexpected error: {last[-1] if last else 'unknown'} "
+                          f"(traceback: {' | '.join(last[-4:])})", None))
 
-    created, existing, errors = create_users(base, token, env, identities)
-    report["users"] = {"created": created, "existing": existing, "errors": errors}
-    report["steps"].append({"step": "create-users", "ok": not errors,
-                            "detail": f"{len(created)} created, {len(existing)} already present"})
-    if errors:
-        report["error"] = "could not create every identity: " + "; ".join(errors)
-        print(json.dumps(report, indent=2))
-        return 1
-
-    team_id = None
-    if args.team:
-        team_id, note = ensure_team(base, token, args.team)
-        if not team_id:
-            report["error"] = note
-            report["steps"].append({"step": "create-team", "ok": False, "detail": note})
-            print(json.dumps(report, indent=2))
-            return 1
-        added, problem = ensure_members(base, token, team_id, identities)
-        report["team"] = {"name": args.team, "id": team_id, "members": added,
-                          "result": note, "errors": [problem] if problem else []}
-        report["steps"].append({"step": "create-team", "ok": not problem,
-                                "detail": f"{note}; {len(added)} members" if not problem else problem})
-        if problem:
-            report["error"] = problem
-            print(json.dumps(report, indent=2))
-            return 1
-
-    if args.no_grant_role:
-        report["steps"].append({"step": "grant-execute-role", "ok": True,
-                                "detail": "skipped (--grant-role not given)"})
-        report["roles"] = {"granted": [], "skipped": True}
-    else:
-        granted, problem = grant_execute_role(base, token, identities, team_id)
-        report["roles"] = {"granted": granted, "errors": [problem] if problem else []}
-        report["steps"].append({"step": "grant-execute-role", "ok": not problem,
-                                "detail": f"pilot_executor role on {len(granted)} identities" if not problem
-                                else problem})
-        if problem:
-            report["error"] = problem
-            print(json.dumps(report, indent=2))
-            return 1
-
-    upstream = None
-    if not args.no_upstream:
-        upstream, note = register_upstream(
-            base, token, args.upstream_name, args.upstream_url,
-            "mock MCP fixture the scorecard's cases call")
-        report["upstream"] = {"name": args.upstream_name, "url": args.upstream_url,
-                              "result": note,
-                              "reachable": (upstream or {}).get("reachable")}
-        if upstream is None:
-            report["error"] = note
-            report["steps"].append({"step": "register-upstream", "ok": False, "detail": note})
-            print(json.dumps(report, indent=2))
-            return 1
-        report["steps"].append({"step": "register-upstream", "ok": True, "detail": note})
-        if upstream.get("reachable") is False:
-            report["error"] = (f"{args.upstream_name} is registered but not reachable at "
-                               f"{args.upstream_url}")
-            print(json.dumps(report, indent=2))
-            return 1
-
-    token_value = (os.environ.get(args.token_env) or env.get(args.token_env) or "").strip()
-    if not token_value:
-        report["tools"] = {"checked": False,
-                           "detail": f"{args.token_env} is not set, so tools/list was not probed"}
-        report["steps"].append({"step": "tools-list", "ok": False,
-                                "detail": f"{args.token_env} is not set"})
-        print(json.dumps(report, indent=2))
-        return 1
-
-    names, problem = probe_tools(base, token_value)
-    report["tools"] = {"checked": True, "count": len(names), "names": names,
-                       "prefix": f"{args.upstream_name}-"}
-    if problem:
-        report["error"] = problem
-        report["steps"].append({"step": "tools-list", "ok": False, "detail": problem})
-        print(json.dumps(report, indent=2))
-        return 1
-    if not names:
-        report["error"] = ("initialize succeeded but tools/list is empty: the gateway has no "
-                           "tool to serve")
-        report["steps"].append({"step": "tools-list", "ok": False, "detail": "empty tools/list"})
-        print(json.dumps(report, indent=2))
-        return 1
-
-    if CALL_REFUSAL:
-        report["call_probe"] = {"ok": False, "detail": CALL_REFUSAL[0]}
-        report["steps"].append({"step": "tools-call", "ok": False, "detail": CALL_REFUSAL[0]})
-    else:
-        report["steps"].append({"step": "tools-call", "ok": True, "detail": "a tool call was served"})
-    report["steps"].append({"step": "tools-list", "ok": True,
-                            "detail": f"{len(names)} tools, namespaced {args.upstream_name}-*"})
     report["ok"] = True
+    report["settings"] = SETTING_SOURCES
+    trace("ok: the gateway is provisioned and serves the fixture's tools")
     print(json.dumps(report, indent=2))
     return 0
 

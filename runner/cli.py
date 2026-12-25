@@ -40,6 +40,53 @@ def _readiness_timeout(gw: dict, override: float | None) -> float:
     return float(gw.get("ready_timeout") or DEFAULT_READY_TIMEOUT)
 
 
+def _rel(path: Path) -> str:
+    """A path as the run log should print it: relative to the repo when it is inside it."""
+    try:
+        return str(path.relative_to(ROOT))
+    except ValueError:
+        return str(path)
+
+
+def _tail(path: Path, lines: int = 6) -> str:
+    """The last few lines of a file, for a message that has to fit on one line."""
+    try:
+        return " | ".join(path.read_text(encoding="utf-8").strip().splitlines()[-lines:])
+    except OSError:
+        return "none"
+
+
+def _provision_detail(payload: dict, stdout: str, stderr: str, code: int) -> str:
+    """What failed, in the child's own words, including the HTTP status and body it got.
+
+    This exists because of a real failure. The provisioning script used to exit on
+    a missing setting before its first HTTP call: empty stdout, the reason on
+    stderr. The caller parsed the empty stdout as an empty JSON object, which is
+    valid JSON, so the stderr fallback never ran and the whole message the run log
+    got was "provisioning failed". A provisioning step that fails silently is
+    worse than one that fails, so: the child's error text first, then its
+    structured failure, then its streams, and only then a sentence that names the
+    step and the exit code.
+    """
+    if payload and not payload.get("ok"):
+        step = payload.get("failed_step") or "unknown"
+        error = str(payload.get("error") or "").strip()
+        http = payload.get("http_failure") or {}
+        if error:
+            return f"step {step}: {error}"
+        if http:
+            return (f"step {step}: {http.get('method')} {http.get('path')} -> "
+                    f"HTTP {http.get('status')}: {http.get('body')}")
+        return f"step {step} failed and said nothing (child exit {code})"
+    if payload and payload.get("ok"):
+        steps = payload.get("steps") or []
+        return "; ".join(f"{s.get('step')}: {s.get('detail')}" for s in steps)
+    stream = stderr or stdout
+    if stream:
+        return f"the script produced no report (exit {code}): {stream[-600:]}"
+    return f"the script produced no output at all (exit {code})"
+
+
 def _provision(gateway_id: str, endpoint: str) -> tuple[bool, str]:
     """Run a profile's provisioning step, if it declares one.
 
@@ -52,14 +99,19 @@ def _provision(gateway_id: str, endpoint: str) -> tuple[bool, str]:
 
     The step is a script in the repo, run with this interpreter so it needs no
     container exec and no extra dependency. It prints one JSON object; the run's
-    notes keep its summary and the rows keep its failure reason.
+    notes keep its summary and the rows keep its failure reason. Its stderr is
+    printed here as well, because this process's output is what the AWS bootstrap
+    tees into scorecard-run.log: a failure that only exists in a captured stream
+    nobody forwards is a failure nobody can read.
     """
     gw = gateways.get(gateway_id)
     spec = gw.get("provision") or {}
     script = spec.get("script")
     if not script:
         return True, ""
-    cmd = [sys.executable, str(ROOT / script), "--base-url", endpoint]
+    trace_path = RESULTS / "raw" / f"provision-{gateway_id}.log"
+    cmd = [sys.executable, str(ROOT / script), "--base-url", endpoint,
+           "--log-file", str(trace_path)]
     env_file = ROOT / ".env"
     if env_file.exists():
         cmd += ["--env-file", str(env_file)]
@@ -70,18 +122,25 @@ def _provision(gateway_id: str, endpoint: str) -> tuple[bool, str]:
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
     except subprocess.TimeoutExpired:
-        return False, f"provisioning timed out after 180s ({script})"
-    detail = ""
-    try:
-        payload = json.loads(proc.stdout or "{}")
-        steps = payload.get("steps") or []
-        detail = "; ".join(f"{s.get('step')}: {s.get('detail')}" for s in steps)
-        if not payload.get("ok"):
-            detail = (payload.get("error") or detail or "provisioning failed")
-    except json.JSONDecodeError:
-        detail = (proc.stdout or proc.stderr or "")[-600:]
+        return False, (f"provisioning timed out after 180s ({script}); last trace lines: "
+                       f"{_tail(trace_path)}")
+    stdout = (proc.stdout or "").strip()
+    stderr = (proc.stderr or "").strip()
+    # Forward the child's own words: the step names and the HTTP status and body
+    # it got. This is the line that lands in scorecard-run.log.
+    if stderr:
+        print(stderr, flush=True)
+    payload: dict = {}
+    if stdout:
+        try:
+            parsed = json.loads(stdout)
+            payload = parsed if isinstance(parsed, dict) else {}
+        except json.JSONDecodeError:
+            payload = {}
+    detail = _provision_detail(payload, stdout, stderr, proc.returncode)
+    where = f"full trace: {_rel(trace_path)}" if trace_path.exists() else "no trace file was written"
     if proc.returncode != 0:
-        return False, f"provisioning failed ({script}): {detail}"
+        return False, f"provisioning failed ({script}): {detail} [{where}]"
     return True, detail
 
 

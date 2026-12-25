@@ -93,7 +93,87 @@ servers (RFC 9728), but it is per-server state created through the admin API, no
 an environment variable, and it needs the server registered first. That is the
 cleaner long-term shape and it is not what this profile does.
 
-Open items:
+## Provisioning failed silently, and why
+
+The 204f70a run ended this way:
+
+```
+[contextforge] gateway never became ready after 35.3s
+  (provisioning failed (gateways/contextforge/provision.py): provisioning failed)
+```
+
+The container was healthy: readiness took 35.3 s of the 420 s window, and the only
+log lines were the `SECURITY: UAID cross-gateway routing is DISABLED` startup
+warnings. The failure was in `provision.py`, on the host, and it had three links.
+
+1. **The script asked for the wrong names.** It read `PLATFORM_ADMIN_PASSWORD` and
+   `DEFAULT_USER_PASSWORD` from the environment or `.env`. `./reproduce.sh` writes
+   `CONTEXTFORGE_ADMIN_PASSWORD` and `CONTEXTFORGE_DEFAULT_USER_PASSWORD`, and
+   `compose.yaml` maps those onto the container's names. The host-side script never
+   saw a `PLATFORM_ADMIN_PASSWORD`, so `setting()` raised `SystemExit` before its
+   first HTTP call. The same applied to the default user password; the admin email
+   was fine, because the script already defaulted it to `admin@example.com`.
+2. **The reason went to a stream nobody read.** `SystemExit` wrote
+   `provision: PLATFORM_ADMIN_PASSWORD is not set` to stderr and left stdout empty.
+3. **The runner threw that away.** `runner/cli.py` did
+   `json.loads(proc.stdout or "{}")`. An empty stdout is valid JSON - it parses as
+   `{}` - so the `except JSONDecodeError` branch that would have kept stderr never
+   ran, `payload.get("error")` was `None`, and the message collapsed to the literal
+   string `provisioning failed`.
+
+Reproduced without Docker, from this tree, with the `.env` that `./reproduce.sh`
+writes on a fresh box:
+
+```console
+$ python3 gateways/contextforge/provision.py --base-url http://127.0.0.1:4444 --env-file .env
+provision: PLATFORM_ADMIN_PASSWORD is not set (environment or .env)   # stderr, exit 1, empty stdout
+$ python3 -c 'from runner import cli; print(cli._provision("contextforge", "http://127.0.0.1:4444"))'
+(False, 'provisioning failed (gateways/contextforge/provision.py): provisioning failed')
+```
+
+That is the log line, character for character. The failure was never the gateway.
+
+What changed:
+
+- `provision.py` resolves each setting under every name it can arrive as
+  (`SETTING_ALIASES`: the container name first, then the `.env` name), and the
+  report records which name was used, never the value.
+- Every step names itself, and every failed step carries the HTTP method, path,
+  status and response body it got. A request body is never traced (the login body
+  holds the password) and a successful login response is traced by size only (it
+  holds the session token).
+- The trace goes to stderr as it happens and to `--log-file`, which the runner
+  points at `results/raw/provision-contextforge.log`, so a failed run leaves it next
+to its records.
+- `runner/cli.py` forwards the script's stderr into its own output - which the AWS
+  bootstrap tees into `scorecard-run.log` - and builds the failure detail from the
+  script's error, its structured `http_failure`, or its streams, in that order. It
+  can no longer report a bare `provisioning failed`.
+
+### The email domain, checked rather than assumed
+
+The other candidate was the admin address: ContextForge validates `LoginRequest.email`
+with pydantic's `EmailStr` (`routers/auth.py`, v1.1.2), and pydantic's validator
+refuses special-use domains. Tested with the pins ContextForge declares
+(`pydantic[email]>=2.13.4`; pydantic 2.14.4, email-validator 2.4.0):
+
+| address | result |
+|---|---|
+| `admin@example.com` (this profile's default) | accepted |
+| `alice@pilot-scorecard.com` (the pilot identities) | accepted |
+| `admin@scorecard.invalid` | **rejected**: "special-use or reserved name" |
+| `admin@scorecard.test` | **rejected**, same message |
+| `admin@localhost` | **rejected**: no period after the @ |
+
+So the domain was not this run's cause: `.env.example` ships
+`CONTEXTFORGE_ADMIN_EMAIL=admin@example.com`, which is accepted. It is a real trap
+for anyone who sets `CONTEXTFORGE_ADMIN_EMAIL` to a `.test` or `.invalid` address:
+the container creates the admin user anyway (`create_platform_admin` takes a plain
+string), and then every login is refused with HTTP 422. With the fix that case now
+says so - `step login: ... HTTP 422 {"detail": [{"type": "value_error", ...}]}` -
+instead of vanishing.
+
+## Open items
 
 - MCP path is `/mcp` in `runner/gateways.py` marked TODO: ContextForge also
   exposes per-server endpoints (`/servers/<id>/mcp`), and which one a harness

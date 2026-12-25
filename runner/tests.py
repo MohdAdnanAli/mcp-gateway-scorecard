@@ -964,6 +964,9 @@ def run_gateway(gateway_id: str, *, endpoint: str, results_dir: Path, ready: boo
     transport_note = gateways.get(gateway_id).get("transport_note")
     if transport_note:
         notes.append(transport_note)
+    catalog_note = gateways.get(gateway_id).get("catalog_note")
+    if catalog_note:
+        notes.append(catalog_note)
     provision_note = gateways.get(gateway_id).get("provision_note")
     if provision_note:
         notes.append(provision_note)
