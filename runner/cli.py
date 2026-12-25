@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -39,6 +40,51 @@ def _readiness_timeout(gw: dict, override: float | None) -> float:
     return float(gw.get("ready_timeout") or DEFAULT_READY_TIMEOUT)
 
 
+def _provision(gateway_id: str, endpoint: str) -> tuple[bool, str]:
+    """Run a profile's provisioning step, if it declares one.
+
+    Some gateways refuse every caller until they have been told who the callers
+    are, and serve nothing until they have been given something to serve. That is
+    setup, not behaviour under test, so it happens once after readiness and its
+    outcome is part of readiness: a gateway that cannot be provisioned cannot be
+    measured, and the rows should say that instead of reporting twelve cases that
+    silently had nothing to call.
+
+    The step is a script in the repo, run with this interpreter so it needs no
+    container exec and no extra dependency. It prints one JSON object; the run's
+    notes keep its summary and the rows keep its failure reason.
+    """
+    gw = gateways.get(gateway_id)
+    spec = gw.get("provision") or {}
+    script = spec.get("script")
+    if not script:
+        return True, ""
+    cmd = [sys.executable, str(ROOT / script), "--base-url", endpoint]
+    env_file = ROOT / ".env"
+    if env_file.exists():
+        cmd += ["--env-file", str(env_file)]
+    if spec.get("upstream_name"):
+        cmd += ["--upstream-name", str(spec["upstream_name"])]
+    if spec.get("upstream_url"):
+        cmd += ["--upstream-url", str(spec["upstream_url"])]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+    except subprocess.TimeoutExpired:
+        return False, f"provisioning timed out after 180s ({script})"
+    detail = ""
+    try:
+        payload = json.loads(proc.stdout or "{}")
+        steps = payload.get("steps") or []
+        detail = "; ".join(f"{s.get('step')}: {s.get('detail')}" for s in steps)
+        if not payload.get("ok"):
+            detail = (payload.get("error") or detail or "provisioning failed")
+    except json.JSONDecodeError:
+        detail = (proc.stdout or proc.stderr or "")[-600:]
+    if proc.returncode != 0:
+        return False, f"provisioning failed ({script}): {detail}"
+    return True, detail
+
+
 def _bring_up(gateway_id: str, timeout: float, log) -> tuple[bool, str, float | None]:
     """Start the profile and report readiness, with the seconds it took.
 
@@ -53,6 +99,12 @@ def _bring_up(gateway_id: str, timeout: float, log) -> tuple[bool, str, float | 
         return False, f"docker compose up failed (exit {code}): {(err or out)[-800:]}", None
     ok, detail = probe.wait_for(gw, timeout=timeout)
     boot_seconds = round(time.monotonic() - started, 1)
+    if ok:
+        prov_ok, prov_detail = _provision(gateway_id, gw["endpoint"])
+        if not prov_ok:
+            ok, detail = False, prov_detail
+        elif prov_detail:
+            detail = f"{detail}; provisioned: {prov_detail}"
     if ok:
         dep_ok, dep_detail = probe.dependency_check(gw)
         if not dep_ok:

@@ -44,7 +44,12 @@ services:
     image: ${DOCKER_MCP_GATEWAY_IMAGE:-docker/mcp-gateway:v0.44.3}
     ports: ["8811:8811"]
     command:
-      - --transport=sse
+      # Streamable HTTP, which the binary calls "streaming" (--transport: stdio, sse
+      # or streaming; endpoint /mcp). Upstream's compose example uses sse at /sse;
+      # the pilot scripts speak streamable HTTP, so the transport is pinned here
+      # rather than teaching every script a second wire format. The record's notes
+      # say so, because this measures the gateway on one transport, not its default.
+      - --transport=streaming
       - --port=8811
       - --servers=${DOCKER_MCP_GATEWAY_SERVERS:-duckduckgo}
       - --watch=false
@@ -115,6 +120,15 @@ services:
       # Claims are compared as strings, so these must equal the IdP's.
       JWT_AUDIENCE: ${TEST_IDP_AUDIENCE:-mcp-gateway-scorecard}
       JWT_ISSUER: ${TEST_IDP_ISSUER:-http://127.0.0.1:8088}
+      # Provisioning registers the fixture as an upstream server at
+      # http://mock-mcp:8931/mcp. That is a private Compose address, and this
+      # gateway refuses private destinations by default (SSRF protection:
+      # "Gateway URL contains private network address which is blocked"). Scoped to
+      # this profile, which only ever registers a server on its own network.
+      # Verified against 1.1.2: without it the registration is refused with
+      # url_private_network_blocked; with it the upstream is reachable and its six
+      # tools are served.
+      SSRF_ALLOW_PRIVATE_NETWORKS: "true"
     command: ["sh", "-c", "mkdir -p /app/data && exec ./docker-entrypoint.sh"]
     volumes:
       # No data volume: see DATABASE_URL above and gateways/contextforge/README.md.

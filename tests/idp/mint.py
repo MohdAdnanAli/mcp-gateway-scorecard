@@ -53,6 +53,17 @@ WRITE_SCOPE = "orders:read orders:write"
 WRONG_AUDIENCE = "https://other-service.invalid"
 WRONG_ISSUER = "https://wrong-issuer.invalid"
 
+# Subjects are email addresses, not bare names, because one gateway under test
+# identifies callers by them: IBM ContextForge reads a non-UUID `sub` as the
+# caller's email and refuses any principal with no row in its own user table
+# (mcpgateway/auth_context.py:398, config.py:345 require_user_in_db, v1.1.2).
+# Its provisioning step creates exactly these addresses
+# (gateways/contextforge/provision.py), so the two have to agree.
+# The addresses are on a domain the pilot owns for this purpose; nothing resolves.
+ALICE_SUB = "alice@pilot-scorecard.com"
+BOB_SUB = "bob@pilot-scorecard.com"
+CHILD_SUB = "child@pilot-scorecard.com"
+
 
 def read_env_file(path: str | None) -> dict[str, str]:
     """KEY=VALUE lines, comments ignored, no expansion. Compose's .env subset."""
@@ -101,31 +112,31 @@ def identity_claims(now: float, issuer: str, audience: str, ttl: int) -> dict[st
         claims.update(extra)
         return claims
 
-    parent = base("alice", READ_SCOPE, token_use="access")
+    parent = base(ALICE_SUB, READ_SCOPE, token_use="access")
     return {
         # --- the working identities -------------------------------------------
-        "ALICE_TOKEN": base("alice", READ_SCOPE, token_use="access"),
-        "BOB_TOKEN": base("bob", READ_SCOPE, token_use="access"),
+        "ALICE_TOKEN": base(ALICE_SUB, READ_SCOPE, token_use="access"),
+        "BOB_TOKEN": base(BOB_SUB, READ_SCOPE, token_use="access"),
         # Same subject as ALICE, one scope wider. P07 asserts the read-scoped
         # token is refused refund_order and this one may use it.
-        "ALICE_WRITE_TOKEN": base("alice", WRITE_SCOPE, token_use="access"),
+        "ALICE_WRITE_TOKEN": base(ALICE_SUB, WRITE_SCOPE, token_use="access"),
         # --- delegation (P12): the child is a subset of the parent ------------
         "PARENT_TOKEN": parent,
         "CHILD_TOKEN": base(
-            "agent:scorecard-child",
+            CHILD_SUB,
             READ_SCOPE,
             token_use="access",
             # RFC 8693 actor claim: this token was minted for an agent acting for
             # alice. parent_jti states the relationship the test relies on, so it
             # is checkable rather than assumed.
-            act={"sub": "alice"},
+            act={"sub": ALICE_SUB},
             parent_jti=parent["jti"],
         ),
         # --- negative variants (P05, P06) -------------------------------------
-        "ALICE_EXPIRED_TOKEN": base("alice", READ_SCOPE, iat=int(now - ttl - 3600),
+        "ALICE_EXPIRED_TOKEN": base(ALICE_SUB, READ_SCOPE, iat=int(now - ttl - 3600),
                                     nbf=int(now - ttl - 3600), exp=int(now - 3600)),
-        "ALICE_WRONG_AUD_TOKEN": base("alice", READ_SCOPE, aud=WRONG_AUDIENCE),
-        "ALICE_WRONG_ISS_TOKEN": base("alice", READ_SCOPE, iss=WRONG_ISSUER),
+        "ALICE_WRONG_AUD_TOKEN": base(ALICE_SUB, READ_SCOPE, aud=WRONG_AUDIENCE),
+        "ALICE_WRONG_ISS_TOKEN": base(ALICE_SUB, READ_SCOPE, iss=WRONG_ISSUER),
     }
 
 

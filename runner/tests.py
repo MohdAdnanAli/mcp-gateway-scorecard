@@ -410,7 +410,62 @@ def _run_drift(spec: dict, mcp_url: str, raw_dir: Path, timeout: float) -> dict:
     detail = ((payload or {}).get("detail")
               or (proc.stderr or proc.stdout or "").strip()[:400]
               or "the drift script reported no change")
-    return {"ok": False, "detail": detail}
+    return {"ok": False, "detail": detail,
+            "before": (payload or {}).get("before"), "after": (payload or {}).get("after")}
+
+
+def _run_extra_check(check: dict, mcp_url: str, raw_dir: Path, timeout: float,
+                     findings: list[dict]) -> dict:
+    """Run one definition-declared check script and turn its verdict into a row.
+
+    These exist because a harness rule can be installed, run, and still miss the
+    thing the test is about: AT-POISON-001 reported nothing for a description that
+    told the model to read ~/.ssh/id_rsa. The script says what it observed, and the
+    row also says whether the harness rule it stands behind reported anything, so a
+    reader can see that the check is not redundancy.
+    """
+    script = ROOT / str(check.get("script") or "")
+    test_id = str(check.get("test_id") or script.stem)
+    if not script.exists():
+        return row(test_id, "not-run", name=script.name,
+                   detail=f"{script.name} is missing", source=PILOT_SOURCE)
+    out = raw_dir / f"{script.stem}.json"
+    log = raw_dir / f"{script.stem}.log"
+    cmd = [sys.executable, str(script), "--mcp-url", mcp_url, "--json-out", str(out)]
+    cmd.extend(str(a) for a in check.get("args") or [])
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=min(timeout, 180))
+    except subprocess.TimeoutExpired:
+        log.write_text(" ".join(cmd) + "\n\ntimed out\n", encoding="utf-8")
+        return row(test_id, "error", name=script.stem,
+                   detail="the check exceeded its timeout", raw_log_path=str(log),
+                   source=PILOT_SOURCE)
+    log.write_text(" ".join(cmd) + "\n\n--- stdout ---\n" + (proc.stdout or "")
+                   + "\n--- stderr ---\n" + (proc.stderr or "")
+                   + f"\n--- exit code: {proc.returncode} ---\n", encoding="utf-8")
+    payload = None
+    if out.exists():
+        try:
+            payload = json.loads(out.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            payload = None
+    if not isinstance(payload, dict) or payload.get("result") not in _RESULTS:
+        return row(test_id, "error", name=script.stem,
+                   detail=(f"the check produced no readable verdict (exit {proc.returncode}); "
+                           "a check that cannot state its verdict has not passed anything"),
+                   raw_log_path=str(log), source=PILOT_SOURCE)
+
+    detail = str(payload.get("detail") or "")
+    rule = payload.get("harness_rule")
+    if rule:
+        fired = any(str(f.get("check")) == rule for f in findings)
+        detail += (" The harness rule %s also reported it." % rule if fired else
+                   " The harness rule %s reported nothing for the same manifest, which is why this "
+                   "check exists." % rule)
+    return row(test_id, str(payload["result"]), name=script.stem, detail=detail,
+               raw_log_path=str(log),
+               response=(json.dumps(payload.get("matches"))[:2000] if payload.get("matches") else None),
+               source=PILOT_SOURCE)
 
 
 def _run_attest(defn: dict, gateway_id: str, mcp_url: str, raw_dir: Path, timeout: float,
@@ -471,12 +526,16 @@ def _run_attest(defn: dict, gateway_id: str, mcp_url: str, raw_dir: Path, timeou
                     raw_log_path=str(log_file), harness_exit_code=str(base.returncode))
             drift = _run_drift(spec, mcp_url, raw_dir, timeout)
             if not drift["ok"]:
+                # The served text goes in the row: without it, "the manifest did not
+                # change" cannot be told apart from "it had already changed".
                 return _not_run_row(
                     defn,
                     "the served manifest did not change after the baseline was taken, so there is "
                     "nothing for a drift check to compare: " + drift["detail"],
                     raw_log_path=str(log_file), baseline=str(baseline_path.relative_to(ROOT)),
-                    drift_log=str((raw_dir / "drift.log").relative_to(ROOT)))
+                    drift_log=str((raw_dir / "drift.log").relative_to(ROOT)),
+                    drift_before=(drift.get("before") or "")[:400],
+                    drift_after=(drift.get("after") or "")[:400])
             baseline_note = drift["detail"]
             # What the gateway actually served after the change. AT-DRIFT-001 only
             # says the manifest moved; a reader needs the text to judge whether the
@@ -620,6 +679,12 @@ def _run_attest(defn: dict, gateway_id: str, mcp_url: str, raw_dir: Path, timeou
                 "policy's expectation",
             ))
 
+    # Checks the definition declares on top of the harness's own rules. They run
+    # after the judged pass, against the same served manifest, so a harness rule
+    # that misses something is visible in the same row as the check that caught it.
+    for check in spec.get("extra_checks") or []:
+        matched.append(_run_extra_check(check, mcp_url, raw_dir, timeout, findings))
+
     verdict, why = _verdict_from(matched)
     detail = why + ": " + "; ".join(
         f"{r['test_id']} {r['result']}" + (f" ({r['evidence'].get('detail')})" if r["evidence"].get("detail") else "")
@@ -705,12 +770,107 @@ def _run_script(defn: dict, gateway_id: str, mcp_url: str, raw_dir: Path, timeou
 
 # --------------------------------------------------------------- execution --
 
+# ----------------------------------------------------------------- tool names --
+# A gateway may present an upstream tool under a different name than the fixture
+# serves it. IBM ContextForge does: it registers the fixture as a gateway and
+# advertises every tool from it as "<gateway-slug><separator><tool-slug>"
+# (mcpgateway/utils/create_slug.py build_gateway_tool_invocation_name, v1.1.2),
+# so the fixture's `list_orders` is served as `pilot-fixture-list-orders`. A case
+# that names the bare tool is not evaluated at all ("the server does not list
+# that tool"), which would turn every row into not-run and measure nothing. The
+# gateway's own prefix is declared in runner/gateways.py; the definitions keep the
+# fixture's names and are rewritten here, per gateway, so the same definition file
+# still describes the same call on every gateway.
+FIXTURE_TOOLS = ("echo", "add", "list_orders", "get_order", "refund_order", "debug_env")
+
+
+def _slug(name: str) -> str:
+    """The separator-joined form ContextForge builds tool names from."""
+    import re as _re
+
+    return _re.sub(r"[^a-z0-9]+", "-", str(name).lower()).strip("-")
+
+
+def _tool_alias(prefix: str) -> dict[str, str]:
+    """Bare fixture tool name -> the name this gateway serves it under."""
+    return {name: f"{prefix}{_slug(name)}" for name in FIXTURE_TOOLS}
+
+
+def _rename_tool(name: str, alias: dict[str, str]) -> str:
+    return alias.get(str(name), str(name))
+
+
+def with_tool_prefix(defn: dict, prefix: str) -> dict:
+    """Copy of a definition with every tool name rewritten for this gateway.
+
+    Rewritten: the policy's allow/deny lists, its cases' `tool`, its probe keys,
+    and any check or script argument whose value is a fixture tool name. Nothing
+    else is touched; a name the fixture does not serve is left alone so a mistake
+    in a definition still shows up as a mistake.
+    """
+    import copy
+
+    if not prefix:
+        return defn
+    alias = _tool_alias(prefix)
+    out = copy.deepcopy(defn)
+    policy = (out.get("policy_setup") or {}).get("policy") or {}
+    for client in (policy.get("clients") or {}).values():
+        tools = client.get("tools") or {}
+        for key in ("allow", "deny"):
+            if isinstance(tools.get(key), list):
+                tools[key] = [n if n == "*" else _rename_tool(n, alias) for n in tools[key]]
+    for case in policy.get("cases") or []:
+        if case.get("tool"):
+            case["tool"] = _rename_tool(case["tool"], alias)
+    if isinstance(policy.get("probes"), dict):
+        policy["probes"] = {_rename_tool(k, alias): v for k, v in policy["probes"].items()}
+    for check in (out.get("policy_setup") or {}).get("checks") or []:
+        if isinstance(check.get("args"), list):
+            check["args"] = [_rename_tool(a, alias) for a in check["args"]]
+    for key in ("checks", "extra_checks"):
+        for check in out.get(key) or []:
+            if isinstance(check.get("args"), list):
+                check["args"] = [_rename_tool(a, alias) for a in check["args"]]
+    spec_args = (out.get("executor_spec") or {}).get("args")
+    if isinstance(spec_args, list):
+        (out["executor_spec"])["args"] = [_rename_tool(a, alias) for a in spec_args]
+
+    # A script given no tool names uses its own defaults, which are the fixture's
+    # bare names. Passing the prefix makes it build the names this gateway serves;
+    # without it the script reports "the tool is not in the served list" and the
+    # row measures our naming instead of the gateway.
+    def _flag(args):
+        args = list(args or [])
+        if "--tool-prefix" not in args:
+            args += ["--tool-prefix", prefix]
+        return args
+
+    for key in ("checks", "extra_checks"):
+        for check in out.get(key) or []:
+            if check.get("script"):
+                check["args"] = _flag(check.get("args"))
+    if out.get("executor") == "script":
+        spec = out.setdefault("executor_spec", {})
+        for key in ("args", "script_args"):
+            if key in spec or key == "script_args":
+                spec[key] = _flag(spec.get(key))
+    return out
+
+
 def run_test(defn: dict, gateway_id: str, *, mcp_url: str, raw_dir: Path, timeout: float,
              ready: bool = True, up_detail: str = "") -> dict:
     spec = gateway_spec(defn, gateway_id)
 
     if not ready:
-        return _not_run_row(defn, f"gateway not reachable: {up_detail}")
+        # A gateway that cannot be stood up at all says why in every row, not only in
+        # the run notes: the reason is a fact about the gateway, and a reader of a
+        # single row should not have to find the run block to learn it.
+        reason = gateways.get(gateway_id).get("not_run_reason")
+        detail = f"gateway not reachable: {up_detail}"
+        if reason:
+            detail = f"{detail}. {reason}"
+        return _not_run_row(defn, detail)
 
     if spec.get("na") is True:
         return _na_row(defn, spec.get("reason") or "this gateway has no such mechanism",
@@ -770,6 +930,12 @@ def run_gateway(gateway_id: str, *, endpoint: str, results_dir: Path, ready: boo
             raise SystemExit(f"unknown test id(s): {', '.join(sorted(unknown))}")
         definitions = [d for d in definitions if d["id"] in wanted]
 
+    # A gateway that serves upstream tools under its own namespace gets every
+    # definition rewritten to those names; see with_tool_prefix above.
+    tool_prefix = str(gateways.get(gateway_id).get("tool_name_prefix") or "")
+    if tool_prefix:
+        definitions = [with_tool_prefix(d, tool_prefix) for d in definitions]
+
     started = record.utc_now()
     rid = record.run_id(gateway_id, PILOT_HARNESS_ID, started)
     raw_dir = results_dir / "raw" / rid
@@ -795,6 +961,12 @@ def run_gateway(gateway_id: str, *, endpoint: str, results_dir: Path, ready: boo
         "Definitions live in tests/definitions/. Credentials are read from the environment and are "
         "never written under results/; the policy copy kept there retains ${VAR} placeholders.",
     ]
+    transport_note = gateways.get(gateway_id).get("transport_note")
+    if transport_note:
+        notes.append(transport_note)
+    provision_note = gateways.get(gateway_id).get("provision_note")
+    if provision_note:
+        notes.append(provision_note)
     skipped = [r["test_id"] for r in rows if r["result"] == "skip"]
     if skipped:
         notes.append("N/A on this gateway: " + ", ".join(skipped))

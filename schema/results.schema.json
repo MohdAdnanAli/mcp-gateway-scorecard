@@ -30,6 +30,14 @@
         "readiness_timeout_seconds": {
           "type": ["number", "null"],
           "description": "The readiness window this run gave the profile. Recorded with boot_seconds so a boot killed at the timeout can be told from a slow one."
+        },
+        "commit": {
+          "type": ["string", "null"],
+          "description": "Git commit the record was produced from. Null when the tree is not a git checkout or git is unavailable."
+        },
+        "worktree_dirty": {
+          "type": ["boolean", "null"],
+          "description": "True when the tree had uncommitted changes, so the commit id does not fully describe the code that ran. Null when it could not be determined."
         }
       }
     },

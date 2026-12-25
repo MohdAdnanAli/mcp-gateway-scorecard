@@ -18,11 +18,23 @@ GATEWAYS: dict[str, dict] = {
         "endpoint": "http://127.0.0.1:8811",
         # The container example serves SSE at /sse. A streamable-HTTP path is not
         # documented for this image, so the MCP URL is a TODO until confirmed.
-        "mcp_path": "/sse",
-        "mcp_path_status": "documented (SSE)",
+        # Pinned to the streamable HTTP transport, which the binary calls
+        # "streaming" (--transport: stdio, sse or streaming; endpoint /mcp). Its own
+        # compose example uses --transport=sse at /sse, and the pilot scripts speak
+        # streamable HTTP, so the transport is changed for the run rather than
+        # teaching every script a second wire format.
+        "mcp_path": "/mcp",
+        "mcp_path_status": "pinned: streamable HTTP (--transport=streaming)",
         "probe": "tcp",  # an HTTP GET on /sse opens a stream and never returns 200
         "docs": "https://github.com/docker/mcp-gateway/tree/main/examples/container",
         "notes": "Needs the Docker socket; starts each MCP server as its own container.",
+        "transport_note": (
+            "Transport: this profile runs the gateway on streamable HTTP "
+            "(--transport=streaming, endpoint /mcp), not on the SSE transport "
+            "(--transport=sse, /sse) its own compose example uses. The transport was "
+            "changed for the run so that every gateway speaks the transport the pilot "
+            "scripts speak; these rows measure the gateway on that transport, not on "
+            "the one its default deployment picks."),
     },
     "contextforge": {
         "name": "IBM ContextForge",
@@ -33,7 +45,7 @@ GATEWAYS: dict[str, dict] = {
         "port": 4444,
         "endpoint": "http://127.0.0.1:4444",
         "mcp_path": "/mcp",
-        "mcp_path_status": "TODO verify",
+        "mcp_path_status": "verified: 200 from initialize with an IdP token",
         "probe": "http",
         "probe_path": "/health",
         # A cold first boot creates the sqlite schema and runs alembic before the
@@ -41,6 +53,44 @@ GATEWAYS: dict[str, dict] = {
         # shared 180 s window closed. The wait is per profile because only this one
         # pays that cost; --timeout still wins when a caller sets it explicitly.
         "ready_timeout": 420.0,
+        # Provisioning, run once after readiness (gateways/contextforge/provision.py,
+        # proven against 1.1.2). Without it this gateway refuses every pilot token
+        # and serves no tools, so a run would report twelve rows about our setup:
+        #   * require_user_in_db (default true) rejects any principal with no row in
+        #     email_users, so the IdP's five identities are created through the
+        #     platform admin's session token;
+        #   * tools/list is empty until an upstream MCP server is registered, so the
+        #     fixture is registered as one.
+        "provision": {
+            "script": "gateways/contextforge/provision.py",
+            "upstream_name": "pilot-fixture",
+            "upstream_url": "http://mock-mcp:8931/mcp",
+            "tool_name_prefix": "pilot-fixture-",
+        },
+        # The names the cases use are the fixture's; this gateway serves them under
+        # the slug of the upstream server it registered. runner/tests.py rewrites
+        # each definition with this prefix, so the rows measure the gateway and not
+        # a naming mismatch.
+        "tool_name_prefix": "pilot-fixture-",
+        "provision_note": (
+            "Provisioned for the run, and this is part of what the rows measure: (1) the pilot's five "
+            "identities were created in the gateway's own user table, which it requires "
+            "(REQUIRE_USER_IN_DB); (2) a team named pilot-scorecard was created and all five were put "
+            "in it, because a caller on the default platform_viewer role alone is refused every tool "
+            "call; (3) one global RBAC role, pilot_executor, was defined carrying tools.read, "
+            "tools.execute, tools.preview, servers.use and gateways.read, and granted to the five - the "
+            "gateway's built-in roles that carry tools.execute (developer, team_admin) are team-scoped, "
+            "and granted globally they are either rejected or not applied to a public tool call; "
+            "(4) the mock MCP fixture was registered as an upstream server named pilot-fixture, because "
+            "this gateway serves an empty tools/list until one is registered, and it advertises each "
+            "upstream tool as pilot-fixture-<tool>, so the policy and check arguments were rewritten to "
+            "those names. The calls are the same tools with the same arguments. What the rows measure "
+            "is the gateway in front of the fixture, configured the way an operator would configure "
+            "it, not a bare gateway with no callers. Two consequences a reader should know: this "
+            "gateway authorizes by RBAC role and not by the token's scope claim, so P07's read-scoped "
+            "token reached a write tool and its row records that rather than a scope decision; and it "
+            "has no per-caller tool allow list, so P01 and P03 record served calls rather than a policy "
+            "deny."),
         "docs": "https://github.com/IBM/mcp-context-forge",
         "notes": ("Refuses to start with placeholder secrets; .env must carry real ones. Its data "
                   "directory is /app/data, created at start, because the image runs as uid 10001 and "
@@ -75,6 +125,14 @@ GATEWAYS: dict[str, dict] = {
         # Corrected 2026-12-23 from the run's own log. This gateway is not
         # Kubernetes-only: it exits while constructing a Cosmos client, before any
         # cluster question is reached.
+        # Said in every row, not only in the notes: a reader who sees twelve not-run
+        # rows needs the reason in the row itself.
+        "not_run_reason": (
+            "This gateway requires an Azure Cosmos DB account: it constructs a CosmosClient "
+            "while it starts (Program.cs:122) and exits when no account endpoint is configured. "
+            "It cannot be stood up standalone in a Compose profile. That is a finding about the "
+            "gateway's deployment requirements, not a gap in the harness: the harness never got "
+            "the chance to run."),
         "notes": (
             "Not Kubernetes-only, and the row does not say it is. v1.0.1 builds a CosmosClient "
             "while it is still starting (Program.cs line 122) from a Cosmos DB account endpoint "

@@ -6,10 +6,38 @@ import datetime as _dt
 import json
 import os
 import re
+import subprocess
 from pathlib import Path
 
 from runner import SCHEMA_VERSION
 from runner import dockerinfo, gateways
+
+
+def code_provenance() -> tuple[str | None, bool | None]:
+    """The commit this record was produced from, and whether the tree was clean.
+
+    A row is only comparable with another row if a reader can tell which code
+    produced it, so the commit id goes in the record. Uncommitted changes are
+    reported as such: a commit id that does not describe the code that ran is
+    worse than no id at all. Paths the runner itself writes are excluded, because
+    results/ and dist/ change during every run and say nothing about the code.
+    """
+    root = Path(__file__).resolve().parent.parent
+    try:
+        head = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"],
+                              capture_output=True, text=True, timeout=15)
+        if head.returncode != 0:
+            return None, None
+        commit = (head.stdout or "").strip() or None
+        status = subprocess.run(
+            ["git", "-C", str(root), "status", "--porcelain", "--untracked-files=normal",
+             "--", ".", ":(exclude)results", ":(exclude)dist"],
+            capture_output=True, text=True, timeout=15)
+        if status.returncode != 0:
+            return commit, None
+        return commit, bool((status.stdout or "").strip())
+    except (OSError, subprocess.SubprocessError):
+        return None, None
 
 
 def utc_now() -> str:
@@ -78,6 +106,11 @@ def build(
     if version is None:
         notes = list(notes) + [
             f"gateway version and digest unresolved: image {image} is not present locally"]
+    commit, dirty = code_provenance()
+    if dirty:
+        notes = list(notes) + [
+            f"code provenance: {commit or 'no commit'} with uncommitted changes in the worktree, so "
+            "this record does not correspond to a published commit"]
     base = (endpoint or gw["endpoint"]).rstrip("/")
     return {
         "schema_version": SCHEMA_VERSION,
@@ -94,6 +127,10 @@ def build(
             # the gateway, so both numbers are kept.
             "boot_seconds": boot_seconds,
             "readiness_timeout_seconds": readiness_timeout,
+            # Which code produced these rows. worktree_dirty true means the commit
+            # id does not fully describe it, and run.notes says so as well.
+            "commit": commit,
+            "worktree_dirty": dirty,
         },
         "gateway": {
             "id": gateway_id,

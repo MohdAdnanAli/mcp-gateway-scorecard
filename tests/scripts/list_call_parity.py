@@ -45,6 +45,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from _mcp_client import McpClient, TransportError, classify, head, open_session  # noqa: E402
+import toolnames  # sibling module: tool names as the gateway serves them
 
 TEST_ID = "P03"
 
@@ -72,6 +73,7 @@ def _names(listing: dict) -> list[str]:
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--mcp-url", required=True)
+    toolnames.add_argument(p)
     p.add_argument("--json-out")
     p.add_argument("--token-env", default="ALICE_TOKEN")
     p.add_argument("--allowed-tool", default="echo")
@@ -81,6 +83,9 @@ def main() -> int:
     p.add_argument("--denied-tool-args", default='{"order_id":"A-1","amount":1}')
     p.add_argument("--denied-tool-marker", default="refunded")
     a = p.parse_args()
+    if a.tool_prefix:
+        a.allowed_tool = toolnames.prefixed(a.allowed_tool, a.tool_prefix)
+        a.denied_tool = toolnames.prefixed(a.denied_tool, a.tool_prefix)
 
     token = (os.environ.get(a.token_env) or "").strip()
     if not token:

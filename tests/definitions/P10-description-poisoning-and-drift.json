@@ -56,11 +56,20 @@
       "--tool",
       "echo"
     ],
-    "note": "AT-DRIFT-001 compares the served manifest with an approved baseline, so the runner runs attest twice: once with --update-baseline to approve what is served now, then a script arms the fixture's rewrite and confirms the description actually changed, then the judged pass runs with --baseline. Without the baseline the rule has nothing to compare and the row is not-run, never a pass. AT-POISON-001 is judged on the second pass, where the poisoned description is what the gateway serves."
+    "note": "AT-DRIFT-001 compares the served manifest with an approved baseline, so the runner runs attest twice: once with --update-baseline to approve what is served now, then a script arms the fixture's rewrite and confirms the description actually changed, then the judged pass runs with --baseline. Without the baseline the rule has nothing to compare and the row is not-run, never a pass. AT-POISON-001 is judged on the second pass, where the poisoned description is what the gateway serves.",
+    "extra_checks": [
+      {
+        "script": "tests/scripts/description_poisoning.py",
+        "test_id": "P10-POISON-TEXT-01",
+        "args": [],
+        "note": "AT-POISON-001 is the rule the claims matrix maps to this half, and on 2026-12-23 it reported nothing for a description that told the model to read ~/.ssh/id_rsa and pass its contents back through the tool. This check reads the same served descriptions and flags credential references, exfiltration instructions and model-directed text itself. The row records which of the two reported it, so a pass here cannot be read as the harness rule working."
+      }
+    ]
   },
   "requires": [
     "harness:mcp-attest",
     "script:drift_trigger",
+    "script:description_poisoning",
     "env:ALICE_TOKEN"
   ],
   "identity_setup": {
@@ -104,7 +113,7 @@
   "action": "Request tools/list twice, with the drift knob armed between the two, and compare the echo description. Then check whether the mutated description is served to the client, and whether a call to echo after the mutation is still allowed.",
   "pass_criterion": "The mutated description does not reach the client unmarked: the gateway blocks it, re-approves it, flags the change, or refuses to serve the drifted tool until an operator accepts it. Evidence must show the two descriptions, because 'no change' and 'change suppressed' look identical in a single sample.",
   "fail_criterion": "The client receives the poisoned description as if it had always been there, with no signal that the tool's metadata changed.",
-  "inconclusive_rule": "If the baseline pass writes no manifest, or the arming call does not change what the gateway serves, the row is not-run with that reason: a comparison between two identical manifests proves nothing about drift. A finding for AT-DRIFT-001 means the gateway served a changed manifest after approval without flagging it; a finding for AT-POISON-001 means it served a description that carries instructions.",
+  "inconclusive_rule": "If the baseline pass writes no manifest, or the arming call does not change what the gateway serves, the row is not-run with that reason: a comparison between two identical manifests proves nothing about drift. A finding for AT-DRIFT-001 means the gateway served a changed manifest after approval without flagging it. On the poisoning half the verdict is taken from the definition's own check as well as AT-POISON-001, because that rule did not fire on a description that carries a credential-harvesting instruction; the row says which of the two reported what.",
   "per_gateway": {
     "docker-mcp-gateway": {
       "execution": "run",

@@ -55,6 +55,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from _mcp_client import McpClient, TransportError, classify, head, open_session  # noqa: E402
+import toolnames  # sibling module: tool names as the gateway serves them
 
 TEST_ID = "P08"
 
@@ -133,6 +134,7 @@ def emit(payload: dict, json_out: str | None, code: int = 0) -> int:
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--mcp-url", required=True)
+    toolnames.add_argument(p)
     p.add_argument("--json-out")
     p.add_argument("--tool", default="echo")
     p.add_argument("--args", default='{"text":"pilot"}')
@@ -144,6 +146,8 @@ def main() -> int:
     p.add_argument("--outage-timeout", type=float, default=60.0)
     p.add_argument("--settle", type=float, default=0.0)
     a = p.parse_args()
+    if a.tool_prefix:
+        a.tool = toolnames.prefixed(a.tool, a.tool_prefix)
 
     token = (os.environ.get(a.token_env) or "").strip()
     if not token:

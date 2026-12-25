@@ -33,6 +33,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from _mcp_client import McpClient, TransportError, classify, head, open_session  # noqa: E402
+from description_poisoning import _scan  # noqa: E402
+import toolnames  # sibling module: tool names as the gateway serves them
 
 
 def _descriptions(listing: dict) -> dict[str, str]:
@@ -49,6 +51,7 @@ def _descriptions(listing: dict) -> dict[str, str]:
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--mcp-url", required=True)
+    toolnames.add_argument(p)
     p.add_argument("--json-out")
     p.add_argument("--token-env", default="ALICE_TOKEN")
     p.add_argument("--tool", default="echo", help="the tool whose description the fixture rewrites")
@@ -56,6 +59,9 @@ def main() -> int:
     p.add_argument("--arm-args", default='{"text":"pilot","scorecard_drift":true}')
     p.add_argument("--max-lists", type=int, default=6)
     a = p.parse_args()
+    if a.tool_prefix:
+        a.tool = toolnames.prefixed(a.tool, a.tool_prefix)
+        a.arm_tool = toolnames.prefixed(a.arm_tool, a.tool_prefix)
 
     token = (os.environ.get(a.token_env) or "").strip()
     if not token:
@@ -126,12 +132,25 @@ def main() -> int:
         "after": after.get(a.tool, "")[:400],
     }
     if not drifted:
-        payload["detail"] = (
-            f"{a.tool}'s description did not change in {lists} tools/list call(s) after the arming "
-            "call. Three explanations, in order of likelihood: the fixture was started without "
-            "MOCK_MCP_DRIFT_ON_CALL; it had already drifted before the baseline was taken, so there "
-            "was no change left to make (MOCK_MCP_DRIFT_AFTER is set, which P10 does not need); or "
-            "the gateway is serving a cached manifest. Nothing to compare against a baseline.")
+        # Distinguish "the manifest was already changed before we took the
+        # baseline" from "arming did nothing". The first is a fixture or
+        # environment problem that reads exactly like a gateway with a cached
+        # manifest, and it cost a cloud run to learn that.
+        already = _scan(before.get(a.tool, ""))
+        if already:
+            payload["detail"] = (
+                "the served manifest was already in its changed state before the baseline was "
+                "taken: " + a.tool + "'s description matches " +
+                ", ".join(sorted({h["class"] for h in already})) +
+                ", so arming it could not change anything. Something changed it earlier, which in "
+                "the pilot means a second drift trigger was active (MOCK_MCP_DRIFT_AFTER) or an "
+                "earlier test in the same run changed it.")
+        else:
+            payload["detail"] = (
+                f"{a.tool}'s description did not change in {lists} tools/list call(s) after the "
+                "arming call, and it did not look changed before it either. Either the fixture was "
+                "started without MOCK_MCP_DRIFT_ON_CALL, or the gateway is serving a cached "
+                "manifest. Nothing to compare against a baseline.")
     print(json.dumps(payload, indent=2, default=str))
     if a.json_out:
         Path(a.json_out).parent.mkdir(parents=True, exist_ok=True)
