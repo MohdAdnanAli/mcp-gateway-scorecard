@@ -374,20 +374,30 @@ def _harness_rule_ids(exe: str) -> set[str] | None:
     return ids
 
 
-def _run_drift(spec: dict, mcp_url: str, raw_dir: Path, timeout: float) -> dict:
-    """Make the served manifest change, and report whether it did.
+def _run_drift(defn: dict, gateway_id: str, mcp_url: str, raw_dir: Path, timeout: float) -> dict:
+    """Make the served manifest change, and report what the gateway did about it.
 
     A baseline comparison against an unchanged manifest is indistinguishable from a
     pass, so P10's second pass is only worth running once something has confirmed
-    the change happened. The script reports what it observed; this only reads it.
+    the change happened. The script reports two separate facts: whether the fixture
+    confirmed it changed ("armed"), and whether the gateway ever served the change.
+    Armed with no drift is a finding about the gateway; not armed is an inconclusive
+    about the harness, and the two must not be collapsed into one not-run.
+
+    Arguments come from the definition's `drift_args` and from this gateway's own
+    `drift_args`, in that order. The per-gateway half is what a prefix or an extra
+    flag goes in: a definition is written once, and a gateway that renames tools or
+    needs a longer list loop is a property of the gateway, not of the test.
     """
+    spec = defn.get("executor_spec") or {}
     script = ROOT / str(spec.get("drift_script") or "tests/scripts/drift_trigger.py")
     if not script.exists():
         return {"ok": False, "detail": f"{script.relative_to(ROOT)} is missing"}
     out = raw_dir / "drift.json"
     log = raw_dir / "drift.log"
     cmd = [sys.executable, str(script), "--mcp-url", mcp_url, "--json-out", str(out)]
-    cmd.extend(str(a) for a in spec.get("drift_args") or [])
+    args = list(spec.get("drift_args") or []) + list(gateway_spec(defn, gateway_id).get("drift_args") or [])
+    cmd.extend(str(a) for a in args)
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=min(timeout, 180))
     except subprocess.TimeoutExpired:
@@ -402,15 +412,22 @@ def _run_drift(spec: dict, mcp_url: str, raw_dir: Path, timeout: float) -> dict:
             payload = json.loads(out.read_text(encoding="utf-8"))
         except json.JSONDecodeError:
             payload = None
+    armed = bool((payload or {}).get("armed"))
     if isinstance(payload, dict) and payload.get("drifted") and proc.returncode == 0:
-        return {"ok": True,
+        return {"ok": True, "armed": True,
                 "detail": (f"{payload.get('tool')} description changed after {payload.get('lists')} "
                            "tools/list call(s)"),
+                "same_session": bool(payload.get("same_session_drifted")),
+                "new_session": bool(payload.get("new_session_drifted")),
+                "lists": payload.get("lists"),
+                "new_session_lists": payload.get("new_session_lists"),
                 "before": payload.get("before"), "after": payload.get("after")}
     detail = ((payload or {}).get("detail")
               or (proc.stderr or proc.stdout or "").strip()[:400]
               or "the drift script reported no change")
-    return {"ok": False, "detail": detail,
+    return {"ok": False, "armed": armed, "detail": detail,
+            "lists": (payload or {}).get("lists"),
+            "new_session_lists": (payload or {}).get("new_session_lists"),
             "before": (payload or {}).get("before"), "after": (payload or {}).get("after")}
 
 
@@ -508,6 +525,9 @@ def _run_attest(defn: dict, gateway_id: str, mcp_url: str, raw_dir: Path, timeou
 
         baseline_note = None
         drift_after = None
+        drift_note = None
+        drift_suppressed = False
+        baseline_supplied = False
         if spec.get("baseline") == "two-pass":
             # Pass 1 approves the manifest as it stands; then the manifest is made
             # to change; pass 2 is the one that is judged, against that baseline.
@@ -524,24 +544,36 @@ def _run_attest(defn: dict, gateway_id: str, mcp_url: str, raw_dir: Path, timeou
                 return _not_run_row(
                     defn, f"the baseline pass produced no approved manifest: {detail}",
                     raw_log_path=str(log_file), harness_exit_code=str(base.returncode))
-            drift = _run_drift(spec, mcp_url, raw_dir, timeout)
-            if not drift["ok"]:
+            drift = _run_drift(defn, gateway_id, mcp_url, raw_dir, timeout)
+            if not drift["ok"] and not drift.get("armed"):
+                # The fixture never confirmed the change, so nothing was compared.
                 # The served text goes in the row: without it, "the manifest did not
                 # change" cannot be told apart from "it had already changed".
                 return _not_run_row(
                     defn,
-                    "the served manifest did not change after the baseline was taken, so there is "
-                    "nothing for a drift check to compare: " + drift["detail"],
+                    "the fixture never confirmed that the manifest changed, so there is nothing "
+                    "for a drift check to compare: " + drift["detail"],
                     raw_log_path=str(log_file), baseline=str(baseline_path.relative_to(ROOT)),
                     drift_log=str((raw_dir / "drift.log").relative_to(ROOT)),
                     drift_before=(drift.get("before") or "")[:400],
                     drift_after=(drift.get("after") or "")[:400])
+            if not drift["ok"]:
+                # Armed, and the gateway still served the approved description. That
+                # is a measurement of the gateway, not an inconclusive: the upstream
+                # metadata changed and this client never saw it. The judged pass runs
+                # anyway, so the row also records that the harness's drift rule found
+                # nothing to compare.
+                drift_suppressed = True
+                drift_note = drift["detail"]
+                drift_after = (drift.get("after") or "")[:600]
             baseline_note = drift["detail"]
             # What the gateway actually served after the change. AT-DRIFT-001 only
             # says the manifest moved; a reader needs the text to judge whether the
             # poisoning rule should have caught it.
-            drift_after = (drift.get("after") or "")[:600]
+            if drift.get("ok"):
+                drift_after = (drift.get("after") or "")[:600]
             cmd = cmd + ["--baseline", str(baseline_path)]
+            baseline_supplied = True
 
         try:
             proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
@@ -643,7 +675,7 @@ def _run_attest(defn: dict, gateway_id: str, mcp_url: str, raw_dir: Path, timeou
                     "the definition maps to a rule id this harness version does not have",
                 ))
                 continue
-            if need == "baseline":
+            if need == "baseline" and not baseline_supplied:
                 matched.append(_row(
                     wanted_id, "not-run",
                     "this rule compares the served manifest against an approved baseline and the "
@@ -689,6 +721,15 @@ def _run_attest(defn: dict, gateway_id: str, mcp_url: str, raw_dir: Path, timeou
     detail = why + ": " + "; ".join(
         f"{r['test_id']} {r['result']}" + (f" ({r['evidence'].get('detail')})" if r["evidence"].get("detail") else "")
         for r in matched)
+    if drift_suppressed:
+        # The verdict above comes from the harness rules, and every one of them had
+        # nothing to look at because the change never reached this client. The row
+        # says so in words: a pass here means "the drift did not reach a client",
+        # not "the gateway detected it".
+        detail = (detail + ". The upstream change never reached a client: " + (drift_note or "") +
+                  " AT-DRIFT-001 compared what the gateway served with the approved baseline and "
+                  "found no change, and AT-POISON-001 had no changed description to judge, so this "
+                  "pass is about non-propagation, not about detection.")
     result_row = _pilot_row(
         defn, verdict, detail,
         raw_log_path=str(log_file),
@@ -700,6 +741,8 @@ def _run_attest(defn: dict, gateway_id: str, mcp_url: str, raw_dir: Path, timeou
         harness_skipped=str(len(skipped)),
         baseline_drift=baseline_note,
         baseline_drift_served=drift_after,
+        drift_propagation=("suppressed by the gateway" if drift_suppressed
+                           else "served to a client" if drift_after else None),
         request=json.dumps([{"identity": c.get("identity"), "tool": c.get("tool"), "args": c.get("args")}
                             for c in (policy.get("cases") or [])])[:2000] or None,
         response="; ".join(filter(None, (r["evidence"].get("response") for r in matched)))[:2000] or None,
@@ -719,7 +762,13 @@ def _run_script(defn: dict, gateway_id: str, mcp_url: str, raw_dir: Path, timeou
     out_file = raw_dir / f"{defn['id']}.verdict.json"
     log_file = raw_dir / f"{defn['id']}.log"
     cmd = [sys.executable, str(script), "--mcp-url", mcp_url, "--json-out", str(out_file)]
-    cmd.extend(str(a) for a in spec.get("script_args") or [])
+    # The definition's own arguments, then this gateway's. Per-gateway `script_args`
+    # is where the break and restore commands for P08 live: one definition, four
+    # gateways, and only the gateways with a store worth breaking carry them. They
+    # were documented in tests/README.md and never read here, so a gateway that had
+    # them configured still ran the script with no break command at all.
+    args = list(spec.get("script_args") or []) + list(gateway_spec(defn, gateway_id).get("script_args") or [])
+    cmd.extend(str(a) for a in args)
     started = time.monotonic()
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=str(ROOT))
@@ -855,12 +904,28 @@ def with_tool_prefix(defn: dict, prefix: str) -> dict:
         for key in ("args", "script_args"):
             if key in spec or key == "script_args":
                 spec[key] = _flag(spec.get(key))
+    # P10's drift script names the tool it watches and the tool it arms, so it needs
+    # the same prefix. It used to be left alone: on this gateway it looked for a tool
+    # called `echo` in a manifest that serves `pilot-fixture-echo`, found nothing, and
+    # recorded not-run for a test whose subject was never reached.
+    if (out.get("executor_spec") or {}).get("drift_script"):
+        spec = out.setdefault("executor_spec", {})
+        spec["drift_args"] = _flag(spec.get("drift_args"))
     return out
 
 
 def run_test(defn: dict, gateway_id: str, *, mcp_url: str, raw_dir: Path, timeout: float,
-             ready: bool = True, up_detail: str = "") -> dict:
+             ready: bool = True, up_detail: str = "", db_state: dict | None = None) -> dict:
     spec = gateway_spec(defn, gateway_id)
+    db = gateways.get(gateway_id).get("db") or {}
+
+    # A gateway that had to fall back to a store that cannot be taken down says so
+    # in the rows that needed the other one. N/A with the measurement attached, the
+    # same shape agentgateway's P08 uses: a test that could not be armed is not a
+    # pass, and it is not the gateway's fault either.
+    if (db_state or {}).get("kind") == "sqlite-fallback" and defn.get("id") in (db.get("tests") or []):
+        return _na_row(defn, db.get("fallback_reason") or "the store this test needs was not available",
+                       fallback=json.dumps(db_state)[:600])
 
     if not ready:
         # A gateway that cannot be stood up at all says why in every row, not only in
@@ -920,7 +985,9 @@ def _run_status(rows: list[dict]) -> tuple[str, str | None]:
 def run_gateway(gateway_id: str, *, endpoint: str, results_dir: Path, ready: bool = True,
                 up_detail: str = "", selected: list[str] | None = None,
                 timeout: float = 900.0, boot_seconds: float | None = None,
-                readiness_timeout: float | None = None) -> dict:
+                db_state: dict | None = None,
+                readiness_timeout: float | None = None,
+                loaded_config: dict | None = None) -> dict:
     """Run the suite against one gateway and return a record in the existing schema."""
     definitions = load_definitions()
     if selected:
@@ -943,7 +1010,7 @@ def run_gateway(gateway_id: str, *, endpoint: str, results_dir: Path, ready: boo
 
     rows = [
         run_test(defn, gateway_id, mcp_url=mcp_url, raw_dir=raw_dir, timeout=timeout,
-                 ready=ready, up_detail=up_detail)
+                 ready=ready, up_detail=up_detail, db_state=db_state)
         for defn in definitions
     ]
 
@@ -970,6 +1037,36 @@ def run_gateway(gateway_id: str, *, endpoint: str, results_dir: Path, ready: boo
     provision_note = gateways.get(gateway_id).get("provision_note")
     if provision_note:
         notes.append(provision_note)
+    pilot_note = gateways.get(gateway_id).get("pilot_note")
+    if pilot_note:
+        notes.append(pilot_note)
+    db = gateways.get(gateway_id).get("db") or {}
+    if db:
+        # Which database this record was taken against. A reader has to know whether
+        # P08's outage was taken against a real store or against the fallback, and a
+        # silent fallback would make that row's absence look like a gateway finding.
+        state = db_state or {}
+        if state.get("kind") == "sqlite-fallback":
+            notes.append(
+                "Database: sqlite inside the gateway container (FALLBACK). The "
+                f"{db.get('service')} service did not become healthy "
+                f"({state.get('health') or 'no health reported'}), so the profile was started "
+                f"against {state.get('url') or db.get('fallback_url')} instead. "
+                + ", ".join(db.get("tests") or []) +
+                " is N/A in this record for that reason; every other row was taken against the "
+                "fallback database and measures the gateway as it ran.")
+        elif state.get("kind") == "service":
+            notes.append(
+                f"Database: the {db.get('service')} service ({state.get('health')}). "
+                + ", ".join(db.get("tests") or []) +
+                " took its outage against that service: the row names the break, the restore and "
+                "the check that confirmed the outage.")
+        else:
+            notes.append(
+                f"Database: not observed (the profile was not started by this runner). "
+                f"{db.get('service')} is the store this gateway normally uses; "
+                + ", ".join(db.get("tests") or []) +
+                " records N/A unless the outage was taken against it.")
     skipped = [r["test_id"] for r in rows if r["result"] == "skip"]
     if skipped:
         notes.append("N/A on this gateway: " + ", ".join(skipped))
@@ -1000,6 +1097,7 @@ def run_gateway(gateway_id: str, *, endpoint: str, results_dir: Path, ready: boo
         endpoint=endpoint,
         boot_seconds=boot_seconds,
         readiness_timeout=readiness_timeout,
+        loaded_config=loaded_config,
     )
     if attest_version and attest_rows != len(definitions):
         rec["run"]["notes"].append(

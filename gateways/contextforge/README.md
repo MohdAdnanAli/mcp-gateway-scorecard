@@ -13,45 +13,52 @@ The gateway **refuses to start with placeholder secrets**, which is why
 `reproduce.sh` generates real ones into `.env` on first run. If you see the
 container exit immediately, that is the reason.
 
-## Where the sqlite database lives, and why not `/data`
+## The database: a service of its own, and why
 
-The fourth run never finished startup. The log ended at "Waiting for application
-startup" and the profile was killed at the 180 s readiness window with no
-traceback. The cause was the data path, not the boot time:
+The profile runs this gateway against `contextforge-db`, a Postgres service in the
+same Compose profile, and points `DATABASE_URL` at it. Upstream's own compose does
+the same (`postgres:5432`), and the image installs the driver
+(`Containerfile`: `.[redis,postgres,observability,plugins,llmchat]`).
 
-- The image ends with `USER 10001:10001` and `WORKDIR /app`, and it contains no
-  `/data` directory at all (`Containerfile`, v1.1.2).
-- A named volume mounted at a path the image does not have is created
-  `root:root 0755`. The profile ran as uid 10001 with
-  `DATABASE_URL=sqlite:////data/mcp.db`, so sqlite could not create the file, and
-  it retried instead of failing.
-- The retries are silent: `lifespan()` calls `wait_for_db_ready(max_tries=30,
-  interval=2s)` with backoff, and `logging_service.initialize()` clears the root
-  handlers before the `db_isready` retries run, so none of them reach the
-  container log. Three quiet minutes, then a kill.
+Two reasons, both from the pilot rather than from taste:
 
-What this profile does now: the database lives at `/app/data/mcp.db`, and the
-service starts with `mkdir -p /app/data && exec ./docker-entrypoint.sh`. `/app`
-is chowned to 10001 in the image, so the directory is created by the same user
-that will use it, with no root and no host-side preparation.
+- **P08 has to take the store down and confirm it is down.** The gateway's tool
+  registry, its user table and its `token_revocations` rows all live in this
+  database, and an authenticated tool call reads all three. A service can be
+  stopped and checked (`pg_isready` exits non-zero inside the stopped container);
+  a file inside the gateway container cannot be broken that way. Moving or
+  `chmod`-ing a file the running process already holds open leaves its open
+  handles working, so the break would half-work, the row would be a guess, and a
+  break that half-works poisons the tests that run after it.
+- **"The gateway is up and its store is down" has to be a state this profile can
+  be put in.** With the database inside the gateway container, it is not.
 
-The alternatives and why they lost:
+No volume: the data lives in the container, so a cold boot runs the alembic
+migrations exactly as it did before, and `docker compose stop` keeps the data for
+the restore half of P08. `down -v` throws it away, which is what the runner does
+between gateways.
 
-- `user: "0"` on the service. Upstream's compose does this for several
-  auxiliary services, and it would work, but it runs the gateway as root purely
-  to satisfy a volume mount. The image was built to run unprivileged; a
-  scorecard should measure the gateway as it ships, not as root.
-- A bind mount to a host directory chowned to 10001. It works, but only after
-  `reproduce.sh` has prepared the directory, so a plain `docker compose up`
-  still fails, and the failure is invisible to anyone reading the compose file.
-- Keeping the named volume and chowning it from an init container. More moving
-  parts than the problem needs.
+`CONTEXTFORGE_DB_PASSWORD` is generated as `token_urlsafe` on purpose: it is
+interpolated into `DATABASE_URL`, and an `@` or `:` from the general password
+alphabet would end the userinfo part of that URL.
 
-The consequence to know about: the database lives in the container, so every
-`up` is a cold boot that runs the alembic migrations. That is why this profile
-declares its own readiness window (`ready_timeout` in `runner/gateways.py`, 420 s)
-and why the runner records `boot_seconds` in the run record. A three-minute boot
-killed at three minutes is a measurement of our patience, not of the gateway.
+### What was here before: sqlite inside the container
+
+The profile used to keep sqlite at `/app/data/mcp.db`. That path, and not `/data`,
+was itself a fix: the image ends with `USER 10001:10001` and `WORKDIR /app`, and it
+contains no `/data` directory at all (`Containerfile`, v1.1.2), so a named volume
+mounted at a path the image does not have is created `root:root 0755`, sqlite as
+uid 10001 cannot create its file, and `lifespan()` retries silently for three
+minutes before the readiness window kills it. `/app` is owned by 10001, so
+`mkdir -p /app/data` at start worked.
+
+The alternatives considered then, and why they lost: running the service as
+`user: "0"` (upstream does this for auxiliary services, but it runs the gateway as
+root purely to satisfy a mount); a host bind mount chowned to 10001 (works, but
+only after `reproduce.sh` prepares it, so a plain `docker compose up` still fails);
+an init container chowning the volume (more moving parts than the problem needs).
+Postgres was not on that list because the pilot did not yet need a store it could
+break. Now it does.
 
 ## JWT validation: pointed at the test IdP
 

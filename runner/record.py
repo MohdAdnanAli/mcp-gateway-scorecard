@@ -9,8 +9,8 @@ import re
 import subprocess
 from pathlib import Path
 
-from runner import SCHEMA_VERSION
-from runner import dockerinfo, gateways
+from runner import SCHEMA_VERSION, SUPPORTED_SCHEMA_VERSIONS
+from runner import configcapture, dockerinfo, gateways
 
 
 def code_provenance() -> tuple[str | None, bool | None]:
@@ -90,6 +90,7 @@ def build(
     endpoint: str | None = None,
     boot_seconds: float | None = None,
     readiness_timeout: float | None = None,
+    loaded_config: dict | None = None,
 ) -> dict:
     gw = gateways.get(gateway_id)
     image = gateways.image_for(gateway_id)
@@ -112,6 +113,15 @@ def build(
             f"code provenance: {commit or 'no commit'} with uncommitted changes in the worktree, so "
             "this record does not correspond to a published commit"]
     base = (endpoint or gw["endpoint"]).rstrip("/")
+    # What the gateway was actually running with, captured before the tests ran
+    # (runner/configcapture.py). The policy this suite sent is in results/raw/; this
+    # is the other half of the question, and without it a failed authorization row
+    # cannot be told from a policy that never reached the process. A run that did
+    # not capture it says so in the block and in run.notes, because a silently
+    # absent block would read as "the gateway loaded nothing unusual".
+    block = loaded_config if isinstance(loaded_config, dict) and loaded_config else \
+        configcapture.na_block("no loaded-configuration capture was requested for this run")
+    notes = list(notes) + [f"loaded configuration: {configcapture.one_line(block)}"]
     return {
         "schema_version": SCHEMA_VERSION,
         "run": {
@@ -141,6 +151,7 @@ def build(
             "endpoint": base,
             "mcp_url": f"{base}{gw['mcp_path']}",
         },
+        "loaded_config": block,
         "harness": {
             "id": harness_id,
             "name": harness_name,
@@ -175,7 +186,10 @@ def load_all(results_dir: Path, include_examples: bool = False) -> list[dict]:
             data = json.loads(path.read_text(encoding="utf-8"))
         except json.JSONDecodeError:
             continue
-        if isinstance(data, dict) and data.get("schema_version") == SCHEMA_VERSION:
+        # Every schema version this runner can still read, not only the one it
+        # writes: bumping the version must not delete last week's records from the
+        # index, which is how a scorecard page silently loses rows.
+        if isinstance(data, dict) and data.get("schema_version") in SUPPORTED_SCHEMA_VERSIONS:
             # Relative to the results dir's parent, so a published index does not
             # carry the absolute path of whichever machine built it.
             try:

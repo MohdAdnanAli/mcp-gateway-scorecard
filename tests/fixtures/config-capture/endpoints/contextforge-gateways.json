@@ -1,0 +1,7 @@
+{
+  "gateways": [
+    {"id": "gw-3f81", "name": "pilot-fixture", "url": "http://mock-mcp:8931/mcp",
+     "transport": "STREAMABLEHTTP", "enabled": true, "reachable": true,
+     "description": "Scorecard mock MCP fixture"}
+  ]
+}

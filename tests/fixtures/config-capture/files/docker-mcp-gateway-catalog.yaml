@@ -1,0 +1,17 @@
+# Docker MCP catalog - fixture copy of gateways/docker-mcp-gateway/catalog.yaml.
+# This is the file the gateway reads at startup with --catalog, so capturing it is
+# capturing the configuration the process was given.
+registry:
+  pilot-fixture:
+    description: "Scorecard mock MCP fixture, served over stdio."
+    title: "Pilot fixture"
+    type: server
+    image: mcp-gateway-scorecard/mock-mcp:0.1.0
+    command: ["python3", "-m", "mock_mcp"]
+    env:
+      MOCK_MCP_PORT: "8931"
+      MOCK_MCP_DRIFT_ON_CALL: "1"
+    metadata:
+      category: test-fixture
+      tags: ["scorecard", "fixture"]
+    tools: ["echo", "add", "get_object", "write_object", "leak_secret", "slow"]

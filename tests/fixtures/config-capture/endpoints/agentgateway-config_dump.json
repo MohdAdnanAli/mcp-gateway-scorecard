@@ -1,0 +1,47 @@
+{
+  "configDumpVersion": "v1",
+  "binds": [
+    {
+      "key": "bind/4000",
+      "port": 4000,
+      "listeners": [
+        {
+          "name": "listener/4000",
+          "protocol": "TCP",
+          "routes": [
+            {
+              "name": "route/pilot-fixture",
+              "matches": [{"path": {"pathPrefix": "/mcp"}}],
+              "policies": {
+                "jwtAuth": {
+                  "issuer": "http://127.0.0.1:8088",
+                  "audiences": ["mcp-gateway-scorecard"],
+                  "jwks": {"url": "http://test-idp:8088/.well-known/jwks.json"}
+                },
+                "authorization": {
+                  "rules": [
+                    {"allow": "mcp.tool.name == \"echo\""},
+                    {"deny": "true"}
+                  ]
+                }
+              },
+              "backends": [
+                {
+                  "name": "backend/pilot-fixture",
+                  "mcp": {
+                    "targets": [
+                      {"name": "pilot-fixture", "stdio": {"cmd": "python3", "args": ["-m", "mock_mcp"]}}
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "workloads": [],
+  "services": [],
+  "adminAddr": "127.0.0.1:15000"
+}

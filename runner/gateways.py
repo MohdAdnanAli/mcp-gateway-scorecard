@@ -27,6 +27,21 @@ GATEWAYS: dict[str, dict] = {
         "mcp_path_status": "pinned: streamable HTTP (--transport=streaming)",
         "probe": "tcp",  # an HTTP GET on /sse opens a stream and never returns 200
         "docs": "https://github.com/docker/mcp-gateway/tree/main/examples/container",
+        # What this gateway exposes for inspecting what it loaded. Nothing: the
+        # documented surface is the CLI (`docker mcp gateway run --help`, reproduced
+        # at docs.docker.com/reference/cli/docker/mcp/gateway/run/) plus the catalogs
+        # and config files it reads. An empty list is a finding, not an omission:
+        # runner/configcapture.py records it as "not-probed" with this reason, so a
+        # reader sees that no endpoint exists rather than that nobody looked.
+        "introspection": [],
+        "introspection_note": (
+            "No admin, status or introspection endpoint is documented for this image. Its "
+            "documented configuration surface is the command line (--transport, --catalog, "
+            "--servers, --config, --secrets and the rest, docs.docker.com/reference/cli/docker/"
+            "mcp/gateway/run/) and the catalog and config files it mounts. The capture therefore "
+            "records the container's inspect output and the mounted catalog, which is the "
+            "configuration this process actually read, and says here that it probed nothing: "
+            "guessing a path such as /health would record a 404 as if it were evidence."),
         "notes": ("Needs the Docker socket; starts each MCP server as its own container. Upstream "
                   "is archived (github.com/docker/mcp-gateway, archived with its last push on "
                   "2026-11-19), so this row is a snapshot of a frozen release, not of a project "
@@ -60,6 +75,14 @@ GATEWAYS: dict[str, dict] = {
             "knob. Tool names are not prefixed: the gateway only prefixes them when its "
             "tool-name-prefix feature is enabled, and it is off here, so the pilot's names are the "
             "fixture's names."),
+        "pilot_note": (
+            "P10 on this gateway was not-run on the last run and the gap was the harness, not the "
+            "gateway: the drift script could only report that the served description had not "
+            "changed, and the runner treated that as unmeasurable, so a fixture that never changed "
+            "and a gateway that kept its own copy of the manifest produced the same row. The "
+            "fixture now confirms the change in the response to the arming call, so the row states "
+            "which of the two happened: whether the changed description reached a client (in the "
+            "session that armed it, or in a fresh one) or was never served at all."),
     },
     "contextforge": {
         "name": "IBM ContextForge",
@@ -73,10 +96,11 @@ GATEWAYS: dict[str, dict] = {
         "mcp_path_status": "verified: 200 from initialize with an IdP token",
         "probe": "http",
         "probe_path": "/health",
-        # A cold first boot creates the sqlite schema and runs alembic before the
-        # app answers /health. Measured on the fourth run: still starting when the
-        # shared 180 s window closed. The wait is per profile because only this one
-        # pays that cost; --timeout still wins when a caller sets it explicitly.
+        # A cold first boot runs the alembic migrations against the Postgres service
+        # before the app answers /health. Measured on the fourth run (then sqlite):
+        # still starting when the shared 180 s window closed. The wait is per profile
+        # because only this one pays that cost; --timeout still wins when a caller
+        # sets it explicitly.
         "ready_timeout": 420.0,
         # Provisioning, run once after readiness (gateways/contextforge/provision.py,
         # proven against 1.1.2). Without it this gateway refuses every pilot token
@@ -121,10 +145,91 @@ GATEWAYS: dict[str, dict] = {
             "(PLATFORM_ADMIN_*, DEFAULT_USER_PASSWORD) and the .env names ./reproduce.sh writes "
             "(CONTEXTFORGE_*); before this run it read only the first set, found nothing, and exited "
             "before its first request with the reason on a stream the runner discarded."),
+        # The store, and what happens when it does not come up. The runner starts the
+        # service first and waits for its health; if it is not healthy, the gateway is
+        # started against the sqlite path this profile used before, and the tests in
+        # `tests` are recorded N/A rather than failing the profile. A change made to
+        # arm one test must never leave the gateway worse off than it was.
+        "db": {
+            "service": "contextforge-db",
+            "env": "CONTEXTFORGE_DATABASE_URL",
+            "fallback_url": "sqlite:////app/data/mcp.db",
+            "health_timeout": 180.0,
+            "tests": ["P08"],
+            "fallback_reason": (
+                "the Postgres service behind this gateway's store (contextforge-db) did not become "
+                "healthy within the window the runner gave it, so the profile was started against "
+                "the sqlite database inside the gateway container instead, exactly as it ran "
+                "before. With sqlite in the container the store cannot be taken down and confirmed "
+                "down - moving or chmod-ing a file the running process holds open does not "
+                "reliably produce an outage - so the outage this test needs could not be "
+                "established. Recorded as N/A, never as a pass."),
+        },
         "docs": "https://github.com/IBM/mcp-context-forge",
-        "notes": ("Refuses to start with placeholder secrets; .env must carry real ones. Its data "
-                  "directory is /app/data, created at start, because the image runs as uid 10001 and "
-                  "owns /app but has no /data: see gateways/contextforge/README.md."),
+        # What this gateway exposes for inspecting what it loaded. All of these are
+        # paths this repository already depends on: /health is the readiness probe
+        # (probe.py), /rbac/roles and /gateways are what gateways/contextforge/
+        # provision.py reads and writes against 1.1.2, and /version, /ready and
+        # /admin/tools are in the upstream API guide
+        # (docs/docs/manage/api-usage.md). The RBAC role list is the closest thing
+        # this gateway has to "the authorization configuration in force": it
+        # authorizes by role and permission, not by a policy document.
+        "introspection": [
+            {"name": "health", "path": "/health", "port": 4444, "auth": "none",
+             "reports": "liveness and database connectivity, as the readiness probe reads it",
+             "source": "https://github.com/IBM/mcp-context-forge/blob/main/docs/docs/manage/api-usage.md"},
+            {"name": "ready", "path": "/ready", "port": 4444, "auth": "none",
+             "reports": "readiness, including the store this gateway's decisions read from",
+             "source": "https://github.com/IBM/mcp-context-forge/blob/main/docs/docs/manage/api-usage.md"},
+            {"name": "version", "path": "/version", "port": 4444, "auth": "admin-token",
+             "reports": "version and build info of the running process",
+             "source": "https://github.com/IBM/mcp-context-forge/blob/main/docs/docs/manage/api-usage.md"},
+            {"name": "rbac roles", "path": "/rbac/roles", "port": 4444, "auth": "admin-token",
+             "reports": "the roles and permissions this gateway will enforce - the effective "
+                        "authorization configuration, since it decides by RBAC role and not by a "
+                        "policy document",
+             "source": "gateways/contextforge/provision.py (executed against 1.1.2)"},
+            {"name": "registered upstreams", "path": "/gateways", "port": 4444,
+             "auth": "admin-token",
+             "reports": "the upstream MCP servers this gateway actually has registered and will "
+                        "serve tools from",
+             "source": "gateways/contextforge/provision.py (executed against 1.1.2)"},
+            {"name": "tool registry (admin)", "path": "/admin/tools", "port": 4444,
+             "auth": "admin-token",
+             "reports": "the tool registry as the gateway holds it, independent of what any one "
+                        "caller is allowed to see",
+             "source": "https://github.com/IBM/mcp-context-forge/blob/main/docs/docs/manage/api-usage.md"},
+        ],
+        # How the capture gets a token for the admin-token targets above. The same
+        # credentials the provisioning step uses, from the environment or .env. The
+        # token is used for these GETs and never written anywhere.
+        "introspection_auth": {
+            "kind": "admin-token",
+            "login_path": "/auth/login",
+            "email_env": "CONTEXTFORGE_ADMIN_EMAIL",
+            "email_default": "admin@example.com",
+            "password_env": "CONTEXTFORGE_ADMIN_PASSWORD",
+        },
+        "notes": ("Refuses to start with placeholder secrets; .env must carry real ones. It keeps "
+                  "its tool registry, its users and its token revocations in the Postgres service "
+                  "contextforge-db, which is part of this profile (compose.yaml): a file inside the "
+                  "gateway container could not be taken down and confirmed down, which P08 needs. "
+                  "See gateways/contextforge/README.md."),
+        # Copied into every pilot record's run.notes for this gateway.
+        "pilot_note": (
+            "Where this gateway's authorization decisions read from, and what the two rows that "
+            "used to be not-run now measure. The store is the Postgres service contextforge-db: "
+            "the tool rows, the user rows and the token_revocations rows all live there, and the "
+            "path of an authenticated tool call reads all three. P08 stops that service, confirms "
+            "the outage with pg_isready from inside its own container, calls the same tool with "
+            "the same token, and puts the service back; its row carries the break and restore "
+            "commands, the outage evidence and the gateway's answer. P10 does not have to break "
+            "anything: this gateway registers an upstream in 'cache' mode (gateway_mode default, "
+            "v1.1.2) and serves tools/list from its own database, with auto_refresh_servers off by "
+            "default, so a description that changes at the registered upstream is not served to a "
+            "client. The row records the fixture's confirmed change and the unchanged manifest "
+            "the gateway served, in the arming session and in a fresh one, and says that a pass "
+            "there means the change did not reach a client, not that the gateway detected it."),
     },
     "microsoft": {
         "name": "Microsoft MCP Gateway",
@@ -152,6 +257,21 @@ GATEWAYS: dict[str, dict] = {
         },
         "failure_evidence": "cosmos-endpoint",
         "docs": "https://github.com/microsoft/mcp-gateway",
+        # The control-plane routes. This gateway registers adapters and tools as
+        # Kubernetes resources, so these two lists are what it would route to; they
+        # need an Azure identity, so an unauthenticated probe answers 401 and that
+        # 401 is the record. Expected to be unreachable here anyway: the process
+        # exits while constructing its Cosmos client, so the capture records the
+        # container and then says the endpoint never answered.
+        "introspection": [
+            {"name": "adapters", "path": "/adapters", "port": 8000, "auth": "none",
+             "reports": "the adapter control plane: the MCP servers this gateway has deployed "
+                        "and can route to",
+             "source": "https://github.com/microsoft/mcp-gateway (deployment/k8s, control plane API)"},
+            {"name": "tools", "path": "/tools", "port": 8000, "auth": "none",
+             "reports": "the tool registry this gateway would serve",
+             "source": "https://github.com/microsoft/mcp-gateway (deployment/k8s, control plane API)"},
+        ],
         # Corrected 2026-12-23 from the run's own log. This gateway is not
         # Kubernetes-only: it exits while constructing a Cosmos client, before any
         # cluster question is reached.
@@ -185,7 +305,33 @@ GATEWAYS: dict[str, dict] = {
         "mcp_path_status": "TODO verify",
         "probe": "tcp",
         "docs": "https://agentgateway.dev/docs/standalone/latest/documentation/setup/install/docker/",
-        "notes": "Standalone config at gateways/agentgateway/config.yaml fronts the mock MCP fixture.",
+        # The one gateway here that can report the configuration it actually loaded.
+        # Its admin interface serves /config_dump: binds, listeners, routes, backends
+        # and policies, i.e. the JWT and authorization policy as the process parsed
+        # it, which is exactly the question the four failing authorization rows
+        # raise. Two documented caveats are recorded rather than worked around: the
+        # admin interface binds loopback inside the container (so it is reachable
+        # from that container's namespace, not from the host), and upstream calls
+        # the feature experimental.
+        "introspection": [
+            {"name": "admin config dump", "path": "/config_dump", "port": 15000,
+             "auth": "none", "bind": "loopback",
+             "reports": "the runtime configuration the proxy loaded: binds, listeners, routes, "
+                        "backends, workloads and policies",
+             "source": "https://agentgateway.dev/docs/standalone/latest/documentation/operations/debug/"},
+        ],
+        "notes": ("Standalone config at gateways/agentgateway/config.yaml fronts the mock MCP fixture."),
+        # Copied into every pilot record's run.notes for this gateway. The P08 N/A is a
+        # measurement, not a gap, and the row says so; this note says what the
+        # measurement was and why arming it would mislabel caching as fail-open.
+        "pilot_note": (
+            "P08 is N/A here, measured rather than assumed: the key set behind the JWT policy is "
+            "fetched when the config loads and then cached, so stopping the IdP leaves the proxy "
+            "serving a valid token, a token minted after the outage, and still refusing a tampered "
+            "one. A JWKS outage after startup is therefore not a policy decision this test can "
+            "observe, and there is no external policy or revocation store to take down. P10 executes "
+            "here: the drift is observed through this gateway, and its row records what the gateway "
+            "served after the fixture confirmed the change."),
     },
 }
 

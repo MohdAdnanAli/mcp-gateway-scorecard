@@ -1,0 +1,12 @@
+[
+  {"id": "role-platform-admin", "name": "platform_admin", "scope": "global", "is_system": true,
+   "permissions": ["admin.system_config", "tools.read", "tools.execute", "tools.preview",
+                   "servers.use", "gateways.read", "teams.manage", "admin.metrics"]},
+  {"id": "role-platform-viewer", "name": "platform_viewer", "scope": "global", "is_system": true,
+   "permissions": ["tools.read", "servers.use", "gateways.read"]},
+  {"id": "role-developer", "name": "developer", "scope": "team", "is_system": true,
+   "permissions": ["tools.read", "tools.execute", "tools.preview", "servers.use"]},
+  {"id": "role-7a3c1e", "name": "pilot_executor", "scope": "global", "is_system": false,
+   "description": "scorecard pilot caller: may list and call tools",
+   "permissions": ["tools.read", "tools.execute", "tools.preview", "servers.use", "gateways.read"]}
+]

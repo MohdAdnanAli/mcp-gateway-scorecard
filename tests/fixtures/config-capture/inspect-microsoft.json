@@ -1,0 +1,75 @@
+[
+  {
+    "Id": "d8e1f4b7c0a3d6e7c1e4b93a2d5f8061e9c3b7a4d2f5e8b1c4a7d0e3f6b9c2a5",
+    "Created": "2026-12-25T12:45:12.551904877Z",
+    "Path": "/app/Microsoft.McpGateway.Service",
+    "Args": [],
+    "State": {
+      "Status": "exited",
+      "Running": false,
+      "Pid": 0,
+      "ExitCode": 134,
+      "Error": "",
+      "StartedAt": "2026-12-25T12:45:13.220188401Z",
+      "FinishedAt": "2026-12-25T12:45:14.001228733Z"
+    },
+    "Image": "sha256:4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c",
+    "Name": "/mcp-gateway-scorecard-microsoft-mcp-gateway-1",
+    "RestartCount": 1,
+    "HostConfig": {
+      "Binds": null,
+      "PortBindings": {
+        "8000/tcp": [
+          {
+            "HostIp": "",
+            "HostPort": "8000"
+          }
+        ]
+      },
+      "RestartPolicy": {
+        "Name": "no",
+        "MaximumRetryCount": 0
+      },
+      "NetworkMode": "mcp-gateway-scorecard"
+    },
+    "Mounts": [],
+    "Config": {
+      "Hostname": "d8e1f4b7c0a3",
+      "Image": "ghcr.io/microsoft/mcp-gateway:1.0.1",
+      "Entrypoint": [
+        "/app/Microsoft.McpGateway.Service"
+      ],
+      "Cmd": null,
+      "WorkingDir": "/app",
+      "User": "",
+      "ExposedPorts": {
+        "8000/tcp": {}
+      },
+      "Env": [
+        "Kubernetes__Namespace=adapter",
+        "DOTNET_RUNNING_IN_CONTAINER=true",
+        "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+      ],
+      "Labels": {
+        "com.docker.compose.project": "mcp-gateway-scorecard",
+        "com.docker.compose.service": "microsoft-mcp-gateway"
+      }
+    },
+    "NetworkSettings": {
+      "Ports": {
+        "8000/tcp": [
+          {
+            "HostIp": "0.0.0.0",
+            "HostPort": "8000"
+          }
+        ]
+      },
+      "Networks": {
+        "mcp-gateway-scorecard": {
+          "IPAddress": "172.18.0.5",
+          "Gateway": "172.18.0.1"
+        }
+      }
+    }
+  }
+]

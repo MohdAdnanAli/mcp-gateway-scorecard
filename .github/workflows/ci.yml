@@ -52,6 +52,12 @@ jobs:
           ./reproduce.sh --env-only
           python3 tests/idp/mint.py --env-file .env --self-check
 
+      # The loaded-configuration capture, against hand-written fixtures. This is the
+      # only place it can run without a Docker daemon, which is why the fixtures are
+      # in the tree: it proves the code path, not any gateway.
+      - name: Loaded-configuration capture against its fixtures
+        run: python -m runner config --selftest
+
       # The dry run: build the page from the records on disk. This is the whole
       # pipeline minus Docker, and it fails if a record cannot be read.
       - name: Build the page from existing records

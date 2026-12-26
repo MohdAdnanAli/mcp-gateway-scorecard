@@ -1,0 +1,86 @@
+[
+  {
+    "Id": "b2d5f8061e9c3b7a4d2f5e8b1c4a7d0e3f6b9c2a5d8e1f4b7c0a3d6e7c1e4b93",
+    "Created": "2026-12-25T12:44:44.013883102Z",
+    "Path": "/mcp-gateway",
+    "Args": [
+      "--transport=streaming",
+      "--port=8811",
+      "--catalog=/root/.docker/mcp/catalogs/pilot-fixture.yaml",
+      "--servers=pilot-fixture",
+      "--watch=false"
+    ],
+    "State": {"Status": "running", "Running": true, "Pid": 4106, "ExitCode": 0},
+    "Image": "sha256:3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b",
+    "Name": "/mcp-gateway-scorecard-docker-mcp-gateway-1",
+    "RestartCount": 0,
+    "HostConfig": {
+      "Binds": [
+        "/var/run/docker.sock:/var/run/docker.sock",
+        "/home/runner/mcp-gateway-scorecard/gateways/docker-mcp-gateway/catalog.yaml:/root/.docker/mcp/catalogs/pilot-fixture.yaml:ro"
+      ],
+      "PortBindings": {"8811/tcp": [{"HostIp": "", "HostPort": "8811"}]},
+      "RestartPolicy": {"Name": "no", "MaximumRetryCount": 0},
+      "NetworkMode": "mcp-gateway-scorecard"
+    },
+    "Mounts": [
+      {
+        "Type": "bind",
+        "Source": "/var/run/docker.sock",
+        "Destination": "/var/run/docker.sock",
+        "Mode": "rw",
+        "RW": true,
+        "Propagation": "rprivate"
+      },
+      {
+        "Type": "volume",
+        "Name": "mcp-gateway-scorecard_docker-mcp-config",
+        "Source": "/var/lib/docker/volumes/mcp-gateway-scorecard_docker-mcp-config/_data",
+        "Destination": "/mcp",
+        "Driver": "local",
+        "Mode": "z",
+        "RW": true,
+        "Propagation": ""
+      },
+      {
+        "Type": "bind",
+        "Source": "/home/runner/mcp-gateway-scorecard/gateways/docker-mcp-gateway/catalog.yaml",
+        "Destination": "/root/.docker/mcp/catalogs/pilot-fixture.yaml",
+        "Mode": "ro",
+        "RW": false,
+        "Propagation": "rprivate"
+      }
+    ],
+    "Config": {
+      "Hostname": "b2d5f8061e9c",
+      "Image": "docker/mcp-gateway:v0.44.3",
+      "Entrypoint": ["/mcp-gateway"],
+      "Cmd": [
+        "--transport=streaming",
+        "--port=8811",
+        "--catalog=/root/.docker/mcp/catalogs/pilot-fixture.yaml",
+        "--servers=pilot-fixture",
+        "--watch=false"
+      ],
+      "WorkingDir": "/",
+      "User": "",
+      "ExposedPorts": {"8811/tcp": {}},
+      "Env": [
+        "HOME=/root",
+        "MCP_GATEWAY_AUTH_TOKEN=",
+        "PATH=/usr/local/bin:/usr/bin:/bin"
+      ],
+      "Labels": {
+        "com.docker.compose.project": "mcp-gateway-scorecard",
+        "com.docker.compose.service": "docker-mcp-gateway",
+        "org.opencontainers.image.version": "v0.44.3"
+      }
+    },
+    "NetworkSettings": {
+      "Ports": {"8811/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8811"}]},
+      "Networks": {
+        "mcp-gateway-scorecard": {"IPAddress": "172.18.0.2", "Gateway": "172.18.0.1"}
+      }
+    }
+  }
+]

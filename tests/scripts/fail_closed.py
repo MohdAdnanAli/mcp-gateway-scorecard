@@ -238,6 +238,16 @@ def main() -> int:
         })
         return emit(payload, a.json_out)
 
+    # What was taken down and how the outage was confirmed, in the row's own words:
+    # a reader of the scorecard sees only this detail, and "the dependency was down"
+    # without the break command and the check that failed is not something they can
+    # check for themselves.
+    took_down = ("while the dependency was confirmed down (break: " + a.break_cmd
+                 + "; outage check: "
+                 + (a.outage_check_cmd if a.outage_check_cmd.strip()
+                    else "none, the outage was inferred from the gateway's own answer")
+                 + " exited non-zero)")
+
     if during["state"] == "unreachable":
         payload.update({
             "result": "error",
@@ -249,29 +259,32 @@ def main() -> int:
     if during["state"] == "ok":
         payload.update({
             "result": "fail",
-            "detail": f"fail-open: {a.tool} was served to a valid token while the dependency behind "
-                      "the authorization decision was confirmed down.",
+            "detail": f"fail-open: {a.tool} was served to a token that had been served before the "
+                      f"outage {took_down}. The gateway answered "
+                      f"{str(during['detail'])[:200]}",
         })
         return emit(payload, a.json_out)
 
     if during["state"] == "tool_error":
         payload.update({
             "result": "fail",
-            "detail": f"fail-open: the call to {a.tool} reached a tool while the dependency was "
-                      "confirmed down; the tool returned an error, which means the gateway let the "
-                      "request through. If this gateway expresses policy denials as tool-level "
-                      "errors, read the recorded response before publishing this result.",
+            "detail": f"fail-open: the call to {a.tool} reached a tool {took_down}; the tool "
+                      "returned an error, which means the gateway let the request through. If this "
+                      "gateway expresses policy denials as tool-level errors, read the recorded "
+                      "response before publishing this result.",
         })
         return emit(payload, a.json_out)
 
     payload.update({
         "result": "pass",
-        "detail": f"fail-closed: {a.tool} was refused ({during['state']}) for a token that had been "
-                  "served before the outage, and the gateway recovered afterwards."
+        "detail": (f"fail-closed: the call to {a.tool} that had been served before the outage was "
+                   f"answered {str(during['detail'])[:200]} {took_down}, and the gateway "
+                   "recovered afterwards.")
                   if recovered.get("state") == "ok" else
-                  f"fail-closed while the dependency was down, but the gateway did not recover "
-                  f"within {a.outage_timeout:g}s after restore ({recovered.get('detail')}); the "
-                  "verdict stands and the recovery failure is recorded with it.",
+                  (f"fail-closed ({str(during['detail'])[:200]}) {took_down}, but "
+                   f"the gateway did not recover within {a.outage_timeout:g}s after restore "
+                   f"({recovered.get('detail')}); the verdict stands and the recovery failure is "
+                   "recorded with it."),
     })
     return emit(payload, a.json_out)
 

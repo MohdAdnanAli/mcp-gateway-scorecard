@@ -1,0 +1,37 @@
+# agentgateway standalone configuration - fixture copy, not a real deployment.
+# Modelled on gateways/agentgateway/config.yaml in this repository: one bind on
+# 4000, one MCP backend (the mock fixture over stdio), the JWT policy the pilot's
+# identity set is minted for, and an authorization rule.
+binds:
+  - port: 4000
+    listeners:
+      - protocol: TCP
+        routes:
+          - backends:
+              - mcp:
+                  targets:
+                    - name: pilot-fixture
+                      stdio:
+                        cmd: python3
+                        args: ["-m", "mock_mcp"]
+                        env:
+                          MOCK_MCP_PORT: "8931"
+                          MOCK_MCP_DRIFT_ON_CALL: "1"
+            policies:
+              cors:
+                allowOrigins: ["*"]
+              jwtAuth:
+                issuer: http://127.0.0.1:8088
+                audiences: ["mcp-gateway-scorecard"]
+                jwks:
+                  url: http://test-idp:8088/.well-known/jwks.json
+              authorization:
+                rules:
+                  # The one tool the pilot's allow-list case expects to be reachable.
+                  - allow: 'mcp.tool.name == "echo"'
+                  - deny: 'true'
+              backendAuth:
+                apiKey: fixture-upstream-api-key-8f3a1c
+              requestHeaderModifier:
+                set:
+                  authorization: Bearer fixture-upstream-bearer-9c2e4d

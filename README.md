@@ -64,10 +64,11 @@ none, and that line changes before any results are published if it ever does.
 
 ## What is not verified
 
-This repository was assembled on a machine with no Docker daemon. **No gateway
-has been brought up, no harness has been executed, and not one number has been
-produced.** `results/` holds exactly one hand-written example row, marked
-`not-run` with an epoch timestamp so it can never be mistaken for a measurement.
+The repository is developed on a machine with no Docker daemon, and this tree
+ships no measurements: `results/` holds exactly one hand-written example row,
+marked `not-run` with an epoch timestamp so it can never be mistaken for one.
+Runs happen on the cloud runner in `infra/terraform/`, and their records live in
+that run's bucket, not here.
 
 Specifically:
 
@@ -77,12 +78,14 @@ Specifically:
 | `reproduce.sh` end to end | Never run past its dependency checks | A Docker host |
 | MCPSEC adapter | Flags from the upstream README; never executed. Gated off. | See `runner/adapters/mcpsec.py` TODO |
 | mcp-attest adapter | Flags from the upstream README; never executed. Gated off. | See `runner/adapters/mcp_attest.py` TODO |
+| Loaded-config capture (`loaded_config`) | Written and self-tested against hand-written fixtures; never run against a live container, so `live_verified` is `false` in every record it writes | `python3 -m runner config --selftest`, then `./reproduce.sh --pilot <gateway>` on a Docker host. See [`NOTES-config-capture.md`](NOTES-config-capture.md) |
 | Per-gateway MCP paths | `/mcp` for agentgateway, ContextForge, Microsoft and (pinned) Docker's gateway, which upstream serves at `/sse` on its SSE transport; the transport pin and its reason are in `gateways/docker-mcp-gateway/README.md` and in every Docker record's `run.notes` | Confirm against each pinned version |
 | Microsoft MCP Gateway | Port corrected to 8000 (the port `Program.cs` binds). Kubernetes-native, so the Compose profile still cannot serve; the row now records the cluster exception instead of a port timeout | A kind cluster, or accept the row as `not-run` with that exception attached |
-| Pilot tests (12) | Written and wired; **no run has yet produced a pass/fail row**. The bootstrap now installs mcp-attest and mints the identity set, and `tests list` prints what each test still needs. | A Docker host, plus `SCORECARD_BREAK_CMD`/`RESTORE_CMD` for P08 |
+| Pilot tests (12) | The suite runs on the cloud runner. Two rows came back `not-run` there and both were the harness: P08 on ContextForge because the runner never passed the per-gateway break command (and the definition demanded break/restore variables the runner did not have), and P10 on ContextForge and on Docker's gateway because the drift script could not tell a fixture that never changed from a gateway that kept its own copy. This tree closes both. **Not yet executed.** | A Docker host; `tests list` prints what each test still needs |
 | Gateway JWT wiring | agentgateway's route-level `jwtAuth` and ContextForge's RS256 key pair are configured against the test IdP. Both checked locally: agentgateway with the pinned v1.8.1 release binary (401 without a token, 200 with a valid one, 401 for each negative variant), ContextForge's decode call reproduced with PyJWT against the generated public key. Neither has been run as a container. | `docker compose --profile agentgateway up -d` and `--profile contextforge up -d` on a Docker host |
 | Test IdP (`tests/idp`) | RS256 mint and JWKS, standard library only. The tokens were verified with PyJWT 2.3.0 against the published JWKS, and each negative variant fails for its intended reason. The compose service itself has not been started. | `docker compose build test-idp` on a Docker host |
-| P08 fail-closed script | Exercised against stub gateways for every verdict path; never against a real gateway | A gateway plus a breakable dependency |
+| P08 fail-closed script | Armed for ContextForge against the Postgres service that gateway now keeps its registry and revocation rows in; every verdict path exercised against a stub gateway and the fixture, never against the real gateway. The commands, the outage check and the reasoning are in the definition and in `tests/README.md` | `docker compose --profile contextforge up -d` and a run |
+| P10 drift half | The fixture now confirms it armed (a marker in the arming response) and the script looks for the change in the arming session and in a fresh one; both paths exercised against stub gateways (suppressed → pass, served → fail), never against the real gateways | A gateway that fronts the fixture |
 | P11 encoded bypass | Script written and exercised against stub gateways; never against a real gateway | A gateway whose policy denies a tool and an object |
 | P12 delegation monotonicity | Script exercised; N/A for three of four gateways by design | A gateway with a token-chain story |
 | GitHub Actions workflow | YAML validates; never executed on GitHub | A push to a repo with Pages enabled |
@@ -171,11 +174,12 @@ python3 -m runner tests run --gateway agentgateway
 ./reproduce.sh --pilot
 ```
 
-Nine run through mcp-attest, with the definition's policy written out per test.
-P08 (fail-closed), P11 (encoded parameter bypass) and P12 (delegation monotonicity)
-are standalone scripts: one has to break a dependency, one decides by reading
-response bodies rather than by a harness verdict, and one needs two tokens with a
-stated relationship.
+Eight run through mcp-attest, with the definition's policy written out per test.
+P03 (list/call parity), P08 (fail-closed), P11 (encoded parameter bypass) and P12
+(delegation monotonicity) are standalone scripts: one makes two observations
+mcp-attest has no rule for, one has to break a dependency and put it back, one
+decides by reading response bodies rather than by a harness verdict, and one needs
+two tokens with a stated relationship.
 
 Pilot rows use `harness.id = "pilot"` rather than borrowing `mcp-attest`, because a
 row produced by a script must not be labelled as harness output. Everything else

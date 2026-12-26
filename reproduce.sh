@@ -117,6 +117,19 @@ ensure("CONTEXTFORGE_JWT_SECRET_KEY", lambda: secrets.token_urlsafe(48), "could 
 ensure("CONTEXTFORGE_AUTH_ENCRYPTION_SECRET", lambda: secrets.token_urlsafe(48), "could not generate")
 ensure("CONTEXTFORGE_ADMIN_PASSWORD", password, "could not generate")
 ensure("CONTEXTFORGE_DEFAULT_USER_PASSWORD", password, "could not generate")
+# The Postgres the gateway keeps its registry and revocation rows in. URL-safe on
+# purpose: this value is interpolated into DATABASE_URL, where an '@' or ':' from
+# the general password alphabet would end the userinfo part and the gateway would
+# try to resolve a hostname that does not exist.
+ensure("CONTEXTFORGE_DB_PASSWORD", lambda: secrets.token_urlsafe(24), "could not generate")
+# The URL the gateway is started with, so that the runner can replace it with the
+# sqlite fallback without a second compose file. Derived, never regenerated: it
+# embeds the password above, which is generated once and kept.
+if not current("CONTEXTFORGE_DATABASE_URL") and current("CONTEXTFORGE_DB_PASSWORD"):
+    put("CONTEXTFORGE_DATABASE_URL",
+        "postgresql+psycopg://postgres:" + current("CONTEXTFORGE_DB_PASSWORD")
+        + "@contextforge-db:5432/mcp")
+    generated.append("CONTEXTFORGE_DATABASE_URL (derived from CONTEXTFORGE_DB_PASSWORD)")
 
 # The test IdP (tests/idp). The issuer is the host view, because the harness runs
 # on the host; a gateway container reaches the same JWKS at http://test-idp:8088.

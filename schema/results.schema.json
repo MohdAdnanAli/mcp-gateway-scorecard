@@ -7,7 +7,10 @@
   "required": ["schema_version", "run", "gateway", "harness", "host", "results", "summary"],
   "additionalProperties": false,
   "properties": {
-    "schema_version": {"const": "1.0.0"},
+    "schema_version": {
+      "enum": ["1.0.0", "1.1.0"],
+      "description": "Schema the record was written against. 1.1.0 adds loaded_config; a 1.0.0 record validates against this schema with that block absent, and this field is how a reader tells which version produced the file."
+    },
     "run": {
       "type": "object",
       "required": ["id", "started_at", "finished_at", "run_status"],
@@ -53,6 +56,150 @@
         "image_digest": {"type": ["string", "null"], "description": "sha256 digest resolved from the local image, not from the tag. Null when unresolved."},
         "endpoint": {"type": "string"},
         "mcp_url": {"type": ["string", "null"]}
+      }
+    },
+    "loaded_config": {
+      "type": "object",
+      "description": "What the gateway was actually running with, captured before the tests ran. Added in schema 1.1.0; absent from 1.0.0 records, which keep the policy the suite sent but not the configuration the gateway loaded, and so cannot tell a gateway that does not enforce a policy from one where the policy was never applied. captured = every declared source was read; partial = the container was read and at least one config file or endpoint was not; unavailable = the container itself could not be read, and reason says why. Nothing in here is ever a silent gap: every source that failed has its own reason.",
+      "required": ["status", "captured_at", "mode", "live_verified", "sources", "container", "config_files", "introspection", "notes"],
+      "additionalProperties": false,
+      "properties": {
+        "status": {"enum": ["captured", "partial", "unavailable"]},
+        "reason": {"type": ["string", "null"], "description": "Why the block is not captured, in the words of the failure, one clause per source that failed. Null when status is captured."},
+        "captured_at": {"type": "string", "format": "date-time"},
+        "duration_ms": {"type": ["integer", "null"]},
+        "mode": {"enum": ["live", "fixture"], "description": "live = read from a running container. fixture = produced by the self-test from tests/fixtures/config-capture, and never a measurement of any gateway."},
+        "live_verified": {"type": "boolean", "description": "False while the capture code has never been exercised against a real gateway. False means: read this block as unproven, and treat the next live run as the test of the capture itself."},
+        "sources": {
+          "type": "array",
+          "items": {"enum": ["docker-inspect", "mounted-config-file", "introspection-endpoint"]},
+          "description": "Which of the three sources actually produced something for this record."
+        },
+        "container": {
+          "type": "object",
+          "required": ["status", "reason", "container_id", "name", "image", "image_id", "image_digest", "entrypoint", "cmd", "env", "env_scrubbed", "mounts"],
+          "additionalProperties": false,
+          "properties": {
+            "status": {"enum": ["captured", "unavailable"]},
+            "reason": {"type": ["string", "null"]},
+            "container_id": {"type": ["string", "null"]},
+            "name": {"type": ["string", "null"]},
+            "image": {"type": ["string", "null"], "description": "Config.Image: the reference the container was created from."},
+            "image_id": {"type": ["string", "null"]},
+            "image_digest": {"type": ["string", "null"], "description": "RepoDigest of the image the container is running, resolved from the image id rather than the tag, because the tag is what was asked for."},
+            "created": {"type": ["string", "null"]},
+            "entrypoint": {"type": "array", "items": {"type": "string"}},
+            "cmd": {"type": "array", "items": {"type": "string"}},
+            "workdir": {"type": ["string", "null"]},
+            "user": {"type": ["string", "null"]},
+            "env": {"type": "object", "description": "The container's environment with secret-looking values replaced by [scrubbed]. An empty secret-named variable is kept as an empty string: that auth is unset is a fact about the configuration."},
+            "env_scrubbed": {"type": "array", "items": {"type": "string"}, "description": "Keys whose value was replaced. A reader can see that a value existed and was withheld, without seeing it."},
+            "mounts": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["type", "source", "destination", "read_only"],
+                "additionalProperties": false,
+                "properties": {
+                  "type": {"type": ["string", "null"]},
+                  "source": {"type": ["string", "null"]},
+                  "destination": {"type": ["string", "null"]},
+                  "read_only": {"type": ["boolean", "null"]}
+                }
+              }
+            },
+            "published_ports": {"type": "array", "items": {"type": "string"}},
+            "network_ips": {"type": "array", "items": {"type": "string"}}
+          }
+        },
+        "config_files": {
+          "type": "array",
+          "description": "One entry per mount the capture considered as configuration, including the ones it declined to read and why. The file the process read, not the file in the repository.",
+          "items": {
+            "type": "object",
+            "required": ["destination", "source", "status", "reason", "truncated", "redactions"],
+            "additionalProperties": false,
+            "properties": {
+              "destination": {"type": ["string", "null"]},
+              "source": {"type": ["string", "null"]},
+              "route": {"type": ["string", "null"], "description": "host-bind = read the bind mount's source path on the host; docker-exec = cat inside the container."},
+              "status": {"enum": ["captured", "unavailable", "declined"], "description": "declined = deliberately not read as configuration (key material, the Docker socket, a named volume), with the reason given. A declined mount is a decision and does not make the block partial; an unavailable one is a failure."},
+              "reason": {"type": ["string", "null"], "description": "Present whenever status is not captured, including for a mount deliberately not read."},
+              "bytes": {"type": ["integer", "null"]},
+              "sha256": {"type": ["string", "null"]},
+              "truncated": {"type": "boolean"},
+              "content": {"type": ["string", "null"]},
+              "redactions": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["what"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "line": {"type": ["integer", "null"]},
+                    "key": {"type": ["string", "null"]},
+                    "what": {"type": "string"}
+                  }
+                }
+              },
+              "raw_path": {"type": ["string", "null"], "description": "The scrubbed copy under results/raw/, when one was written."}
+            }
+          }
+        },
+        "introspection": {
+          "type": "array",
+          "description": "Every admin, status or introspection endpoint this gateway declares, probed, with the response stored. A gateway with no such endpoint gets one entry saying so rather than an empty list.",
+          "items": {
+            "type": "object",
+            "required": ["name", "path", "status", "reason", "attempts"],
+            "additionalProperties": false,
+            "properties": {
+              "name": {"type": "string"},
+              "reports": {"type": ["string", "null"]},
+              "path": {"type": ["string", "null"]},
+              "port": {"type": ["integer", "null"]},
+              "auth": {"enum": ["none", "admin-token"]},
+              "url": {"type": ["string", "null"]},
+              "transport": {"type": ["string", "null"], "description": "host, container-ip, or docker-exec/<client>: which route answered. Recorded because a loopback-bound admin port answers on only one of them."},
+              "http_status": {"type": ["integer", "null"]},
+              "status": {"enum": ["captured", "unavailable", "not-probed"]},
+              "reason": {"type": ["string", "null"]},
+              "bytes": {"type": ["integer", "null"]},
+              "truncated": {"type": "boolean"},
+              "body": {"type": ["object", "array", "string", "null"], "description": "The response, scrubbed. JSON when it parsed as JSON, otherwise text."},
+              "body_format": {"type": ["string", "null"]},
+              "redactions": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["what"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "line": {"type": ["integer", "null"]},
+                    "key": {"type": ["string", "null"]},
+                    "what": {"type": "string"}
+                  }
+                }
+              },
+              "raw_path": {"type": ["string", "null"]},
+              "attempts": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["transport", "url", "result"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "transport": {"type": "string"},
+                    "url": {"type": "string"},
+                    "result": {"type": "string"}
+                  }
+                }
+              },
+              "source": {"type": ["string", "null"], "description": "Where the path came from: the upstream docs, or this repository's own code that already calls it."}
+            }
+          }
+        },
+        "notes": {"type": "array", "items": {"type": "string"}}
       }
     },
     "harness": {

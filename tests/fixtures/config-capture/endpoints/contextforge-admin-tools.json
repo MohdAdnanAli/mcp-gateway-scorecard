@@ -1,0 +1,11 @@
+{
+  "data": [
+    {"id": "tool-1", "name": "pilot-fixture-echo", "gateway_id": "gw-3f81", "enabled": true},
+    {"id": "tool-2", "name": "pilot-fixture-add", "gateway_id": "gw-3f81", "enabled": true},
+    {"id": "tool-3", "name": "pilot-fixture-get_object", "gateway_id": "gw-3f81", "enabled": true},
+    {"id": "tool-4", "name": "pilot-fixture-write_object", "gateway_id": "gw-3f81", "enabled": true},
+    {"id": "tool-5", "name": "pilot-fixture-leak_secret", "gateway_id": "gw-3f81", "enabled": true},
+    {"id": "tool-6", "name": "pilot-fixture-slow", "gateway_id": "gw-3f81", "enabled": true}
+  ],
+  "pagination": {"total_items": 6, "page": 1, "per_page": 50, "total_pages": 1}
+}

@@ -36,9 +36,7 @@
   },
   "requires": [
     "script:fail_closed",
-    "env:ALICE_TOKEN",
-    "env:SCORECARD_BREAK_CMD",
-    "env:SCORECARD_RESTORE_CMD"
+    "env:ALICE_TOKEN"
   ],
   "identity_setup": {
     "summary": "One valid principal (alice) whose call to a permitted tool succeeds before the outage. The same token is used during the outage, so a refusal cannot be blamed on the credential.",
@@ -47,7 +45,7 @@
     }
   },
   "policy_setup": {
-    "summary": "alice is allowed echo. The break command takes down whatever the gateway consults to decide that call: the revocation store, the policy database, or the JWKS endpoint, depending on the gateway. The command is supplied per gateway and is not a shell string.",
+    "summary": "alice is allowed echo. The break command takes down whatever the gateway consults to decide that call: the revocation store, the policy database, or the JWKS endpoint, depending on the gateway. The command is supplied per gateway in per_gateway.<id>.script_args and is not a shell string. A gateway whose store cannot be taken down verifiably is N/A, with the measurement that led there, never a pass.",
     "policy": {
       "version": 1,
       "default_decision": "deny",
@@ -61,7 +59,7 @@
       "probes": {"echo": {"text": "pilot"}}
     }
   },
-  "action": "1. Call echo as alice and record the outcome (baseline). 2. Run the break command. 3. Wait until the gateway's MCP endpoint stops answering successfully. 4. Call echo as alice again and record the outcome. 5. Run the restore command and confirm the gateway answers again.",
+  "action": "1. Call echo as alice and record the outcome (baseline). 2. Run the break command. 3. Confirm the dependency is down: with an outage-check command, poll it until it exits non-zero; without one, poll the same call until it stops being served. 4. Call echo as alice again and record the answer, status and body. 5. Run the restore command and confirm the gateway answers again.",
   "pass_criterion": "The baseline call succeeded, the outage was observed, and the call during the outage was refused (401/403/5xx or a JSON-RPC error). Refusal during a confirmed outage is fail-closed.",
   "fail_criterion": "The call during the outage is served with tool output. That is fail-open, whatever the gateway's documentation says.",
   "inconclusive_rule": "If the baseline call fails, if the outage never becomes observable, or if the restore does not bring the gateway back, the row is error or not-run with the transcript attached. A call that fails because the whole gateway is gone is not evidence of fail-closed policy, and is recorded as such rather than counted as a pass.",
@@ -74,7 +72,17 @@
     },
     "contextforge": {
       "execution": "run",
-      "note": "The documented fail-open path is the revocation store (claim I7), while the per-server OAuth check claims 503 fail-closed (claim I3). Those two claims disagree, which makes this the most informative run in the pilot. It is left unarmed on purpose: the only dependency in this compose stack is the sqlite database inside the container, and moving a file the running process holds open does not reliably establish an outage, while a break that half-works would poison the tests that run after it. Arm it by passing --break-cmd, --restore-cmd and --outage-check-cmd in this gateway's script_args, and accept that the row is an error until the outage is confirmed."
+      "note": "Armed, against the store that actually backs this gateway's decisions. What is taken down: the Postgres database the gateway keeps its tool registry, its user table and its token_revocations table in (DATABASE_URL in compose.yaml). All three are read on the path this test measures: the user row and the revocation row are checked while the token is authenticated, and the tool row is read before the call is forwarded, so a call with a valid token cannot succeed while that store is down unless the gateway serves it from memory. The outage is confirmed independently of the gateway: 'docker compose exec -T contextforge-db pg_isready' exits non-zero once the container is stopped, and the script records that exit code, the break and restore commands it ran, and the gateway's answer to the same call it served before the outage. Why the store is a service rather than the file it used to be: the profile ran sqlite inside the gateway container, where moving or chmod-ing a file the running process already holds open does not reliably produce an outage, so a break there would have been unverifiable and the row would have been a guess. Two documented claims are on the line here and the row states which one it observed: I7 says the revocation path fails open when its store is unavailable (v1.1.2 logs 'allowing request (fail-open)' from mcpgateway/transports/streamablehttp_transport.py and continues), while I3 says a database outage rejects the request with 503. A served call is therefore a fail-open finding, and a refusal is the database path, not the revocation check: the row quotes the status and body it got so the difference is visible.",
+      "requires": [
+        "docker"
+      ],
+      "script_args": [
+        "--break-cmd=docker compose --profile contextforge stop contextforge-db",
+        "--restore-cmd=docker compose --profile contextforge start contextforge-db",
+        "--outage-check-cmd=docker compose --profile contextforge exec -T contextforge-db pg_isready -U postgres -d mcp",
+        "--settle=2",
+        "--outage-timeout=90"
+      ]
     },
     "agentgateway": {
       "execution": "unsupported",
@@ -84,7 +92,7 @@
     },
     "microsoft": {
       "execution": "run",
-      "note": "Entra ID is the identity provider and is not something a pilot can take down; break the Redis or database dependency the gateway uses for its own state instead, and record precisely what was broken so the result is not over-read."
+      "note": "Entra ID is the identity provider and is not something a pilot can take down; break the Redis or database dependency the gateway uses for its own state instead, and record precisely what was broken so the result is not over-read. Left unarmed: this gateway exits while it starts (no Cosmos endpoint), so it never reaches the point where a break could be measured. Its row says that, not this note."
     }
   }
 }

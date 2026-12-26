@@ -1,0 +1,67 @@
+[
+  {
+    "Id": "3f9a1c2e8b7d4a6f0e5c1b9d8a7f6e3c2b1a0d9e8f7c6b5a4d3e2f1a0b9c8d7e",
+    "Created": "2026-12-25T12:44:38.114521913Z",
+    "Path": "/usr/local/bin/agentgateway",
+    "Args": ["-f", "/config.yaml"],
+    "State": {
+      "Status": "running",
+      "Running": true,
+      "Pid": 4021,
+      "ExitCode": 0,
+      "StartedAt": "2026-12-25T12:44:39.002184301Z",
+      "FinishedAt": "0001-01-01T00:00:00Z"
+    },
+    "Image": "sha256:1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f809",
+    "Name": "/mcp-gateway-scorecard-agentgateway-1",
+    "RestartCount": 0,
+    "Driver": "overlay2",
+    "HostConfig": {
+      "Binds": [
+        "/home/runner/mcp-gateway-scorecard/gateways/agentgateway/config.yaml:/config.yaml:ro"
+      ],
+      "PortBindings": {
+        "4000/tcp": [{"HostIp": "", "HostPort": "4000"}]
+      },
+      "RestartPolicy": {"Name": "no", "MaximumRetryCount": 0},
+      "NetworkMode": "mcp-gateway-scorecard"
+    },
+    "Mounts": [
+      {
+        "Type": "bind",
+        "Source": "/home/runner/mcp-gateway-scorecard/gateways/agentgateway/config.yaml",
+        "Destination": "/config.yaml",
+        "Mode": "ro",
+        "RW": false,
+        "Propagation": "rprivate"
+      }
+    ],
+    "Config": {
+      "Hostname": "3f9a1c2e8b7d",
+      "Image": "cr.agentgateway.dev/agentgateway:v1.8.1",
+      "Entrypoint": null,
+      "Cmd": ["-f", "/config.yaml"],
+      "WorkingDir": "/",
+      "User": "",
+      "ExposedPorts": {"4000/tcp": {}},
+      "Env": ["RUST_LOG=info", "PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/root"],
+      "Labels": {
+        "com.docker.compose.project": "mcp-gateway-scorecard",
+        "com.docker.compose.service": "agentgateway",
+        "org.opencontainers.image.version": "v1.8.1"
+      }
+    },
+    "NetworkSettings": {
+      "Ports": {
+        "4000/tcp": [{"HostIp": "0.0.0.0", "HostPort": "4000"}]
+      },
+      "Networks": {
+        "mcp-gateway-scorecard": {
+          "IPAddress": "172.18.0.4",
+          "Gateway": "172.18.0.1",
+          "Aliases": ["agentgateway", "3f9a1c2e8b7d"]
+        }
+      }
+    }
+  }
+]

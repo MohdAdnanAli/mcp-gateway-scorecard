@@ -92,9 +92,21 @@ services:
   #                                           the OWASP baseline), checked whenever
   #                                           EMAIL_AUTH_ENABLED is on, which is the
   #                                           default
-  # DEFAULT_USER_PASSWORD is the one that stopped the last run: its built-in
+  # DEFAULT_USER_PASSWORD is the one that stopped an earlier run: its built-in
   # default is "changeme", 8 characters, so leaving it unset fails the boot with
   # "default_user_password: too short (8 chars, minimum 12)".
+  #
+  # The database is a service of its own (contextforge-db below), not a file inside
+  # the gateway container. Two reasons, both from the pilot:
+  #   * P08 has to take the store behind an authorization decision down and confirm
+  #     the outage. With sqlite in the container, moving or chmod-ing a file the
+  #     running process already holds open does not reliably produce one, so the
+  #     break was unverifiable and the row could only ever have been a guess.
+  #   * A store in the container dies with the container, so "the gateway is up and
+  #     its store is down" was not a state this profile could be put in at all.
+  # Postgres is upstream's documented default (compose.yaml there points
+  # DATABASE_URL at postgres:5432), and the image installs the psycopg extra
+  # (Containerfile: ".[redis,postgres,observability,plugins,llmchat]").
   contextforge:
     <<: *gateway-common
     profiles: ["contextforge"]
@@ -112,16 +124,15 @@ services:
       PLATFORM_ADMIN_PASSWORD: ${CONTEXTFORGE_ADMIN_PASSWORD:?run ./reproduce.sh once, or set CONTEXTFORGE_ADMIN_PASSWORD in .env}
       DEFAULT_USER_PASSWORD: ${CONTEXTFORGE_DEFAULT_USER_PASSWORD:?run ./reproduce.sh once, or set CONTEXTFORGE_DEFAULT_USER_PASSWORD in .env}
       PLATFORM_ADMIN_FULL_NAME: "Platform Administrator"
-      # Data lives under /app/data, not /data. The image runs as uid 10001 and owns
-      # /app; it has no /data, and a named volume mounted at a path the image does
-      # not have is created root:root 0755, so sqlite as 10001 could not create its
-      # file there. That is what kept this profile at "Waiting for application
-      # startup" for three minutes and then killed it. /app/data is created at
-      # start, inside the directory the image already gives 10001.
-      # Consequence: the database lives in the container, so a cold boot runs the
-      # migrations every time. That is why the profile has its own readiness window
-      # (runner/gateways.py) and why the runner records boot_seconds.
-      DATABASE_URL: "sqlite:////app/data/mcp.db"
+      # Where the gateway keeps its store, from .env: normally the Postgres service
+      # below, and sqlite inside this container when the runner has fallen back
+      # because that service did not come up healthy (runner/cli.py). The value is
+      # in .env rather than written here so the fallback is one environment
+      # variable, not a second compose file; reproduce.sh generates it, and the
+      # run notes say which one the record was taken against.
+      # The password is URL-safe on purpose (reproduce.sh uses token_urlsafe): an
+      # '@' or ':' in it would end the userinfo part of that URL.
+      DATABASE_URL: "${CONTEXTFORGE_DATABASE_URL:?run ./reproduce.sh once, or set CONTEXTFORGE_DATABASE_URL in .env}"
       SECURE_COOKIES: "false"
       # The pilot's identities are minted by the test IdP as RS256. This
       # gateway's bearer path validates one algorithm against one key file
@@ -147,10 +158,33 @@ services:
       # url_private_network_blocked; with it the upstream is reachable and its six
       # tools are served.
       SSRF_ALLOW_PRIVATE_NETWORKS: "true"
+    # /app/data is where the sqlite fallback writes; the directory is created by the
+    # user that owns /app, so the postgres path is unaffected.
     command: ["sh", "-c", "mkdir -p /app/data && exec ./docker-entrypoint.sh"]
     volumes:
-      # No data volume: see DATABASE_URL above and gateways/contextforge/README.md.
       - ./gateways/contextforge/keys:/keys:ro
+
+  # The store the gateway above keeps its tools, users and token revocations in.
+  # Only this profile uses it. No volume: the data lives in the container, so the
+  # migrations run on a cold boot exactly as they did with sqlite, and a stopped
+  # container keeps its data for the restore half of P08. Ports are not published:
+  # the gateway reaches it on the scorecard network, and the pilot reaches it only
+  # through docker compose exec for the outage check.
+  contextforge-db:
+    <<: *gateway-common
+    profiles: ["contextforge"]
+    image: ${CONTEXTFORGE_DB_IMAGE:-postgres:18-alpine}
+    environment:
+      POSTGRES_USER: "postgres"
+      POSTGRES_PASSWORD: ${CONTEXTFORGE_DB_PASSWORD:?run ./reproduce.sh once, or set CONTEXTFORGE_DB_PASSWORD in .env}
+      POSTGRES_DB: "mcp"
+      # No initdb tuning: this is a test database with a handful of rows.
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d mcp"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
 
   # ------------------------------------------------- microsoft/mcp-gateway -----
   # Kubernetes-native: it registers tools by creating pods through the Kubernetes

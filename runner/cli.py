@@ -10,7 +10,7 @@ import sys
 import time
 from pathlib import Path
 
-from runner import SCHEMA_VERSION, dockerinfo, gateways, probe, record
+from runner import SCHEMA_VERSION, configcapture, dockerinfo, gateways, probe, record
 from runner import tests as pilot
 from runner.adapters import ADAPTERS
 from runner.adapters.base import Context
@@ -144,7 +144,62 @@ def _provision(gateway_id: str, endpoint: str) -> tuple[bool, str]:
     return True, detail
 
 
-def _bring_up(gateway_id: str, timeout: float, log) -> tuple[bool, str, float | None]:
+def _wait_service_healthy(gateway_id: str, service: str, timeout: float, log) -> tuple[bool, str]:
+    """Poll a supporting service's Compose health until it is healthy or time runs out."""
+    gw = gateways.get(gateway_id)
+    deadline = time.monotonic() + timeout
+    last = "unknown"
+    while True:
+        health = dockerinfo.service_health(gw["profile"], service, cwd=str(ROOT))
+        if health == "healthy":
+            return True, "healthy"
+        if health is not None:
+            last = health
+        if time.monotonic() >= deadline:
+            return False, last
+        time.sleep(2)
+
+
+def _start_profile(gateway_id: str, log, state: dict) -> tuple[int, str, str]:
+    """Bring the profile up, with a fallback when a supporting store does not.
+
+    A gateway whose registry needs a store (IBM ContextForge) starts its store
+    first. If that service does not come up healthy, the gateway is started
+    against the in-container database it used before, and the rows that depend on
+    the store say so. The point of the fallback is that arming one test must never
+    make the gateway worse off than it already was: a profile that produced rows
+    yesterday must not produce twelve not-run rows today because of a change made
+    to measure one of them.
+    """
+    gw = gateways.get(gateway_id)
+    db = gw.get("db") or {}
+    if not db:
+        return _compose(gateway_id, "up", ["-d"])
+
+    service = db["service"]
+    code, out, err = _compose(gateway_id, "up", ["-d", service])
+    healthy = False
+    detail = "the service did not start"
+    if code == 0:
+        healthy, detail = _wait_service_healthy(gateway_id, service,
+                                                float(db.get("health_timeout") or 180), log)
+    else:
+        detail = f"docker compose up {service} failed (exit {code}): {(err or out)[-400:]}"
+
+    if healthy:
+        state["db"] = {"kind": "service", "service": service, "health": detail}
+        return _compose(gateway_id, "up", ["-d"])
+
+    # Fallback: the same gateway service, pointed at the in-container database.
+    log(f"[{gateway_id}] {service} not healthy ({detail}); starting against the sqlite "
+        "fallback and recording the rows that need the store as N/A")
+    os.environ[db["env"]] = db["fallback_url"]
+    state["db"] = {"kind": "sqlite-fallback", "service": service, "health": detail,
+                   "url": db["fallback_url"]}
+    return _compose(gateway_id, "up", ["-d", gw["service"]])
+
+
+def _bring_up(gateway_id: str, timeout: float, log, state: dict | None = None) -> tuple[bool, str, float | None]:
     """Start the profile and report readiness, with the seconds it took.
 
     boot_seconds runs from the compose call to the ready answer (or to the
@@ -152,8 +207,9 @@ def _bring_up(gateway_id: str, timeout: float, log) -> tuple[bool, str, float | 
     record has to keep. A profile that never becomes ready reports it too.
     """
     gw = gateways.get(gateway_id)
+    state = state if state is not None else {}
     started = time.monotonic()
-    code, out, err = _compose(gateway_id, "up", ["-d"])
+    code, out, err = _start_profile(gateway_id, log, state)
     if code != 0:
         return False, f"docker compose up failed (exit {code}): {(err or out)[-800:]}", None
     ok, detail = probe.wait_for(gw, timeout=timeout)
@@ -205,12 +261,20 @@ def cmd_run(args) -> int:
         ready = True
         boot_seconds = None
         ready_timeout = _readiness_timeout(gw, args.timeout)
+        up_state: dict = {}
         if not args.no_up:
             print(f"[{gateway_id}] starting profile {gw['profile']} ...", flush=True)
-            ready, up_detail, boot_seconds = _bring_up(gateway_id, ready_timeout, print)
+            ready, up_detail, boot_seconds = _bring_up(gateway_id, ready_timeout, print, up_state)
             print(f"[{gateway_id}] {up_detail}"
                   + (f" (ready in {boot_seconds}s of a {ready_timeout:g}s window)" if boot_seconds else ""),
                   flush=True)
+
+        # What this gateway is actually running with, captured before any harness
+        # touches it. One capture per gateway, not per harness: the same container
+        # answers every harness in this loop.
+        loaded_config = configcapture.capture_safe(
+            gateway_id, endpoint=endpoint, raw_dir=RESULTS / "raw",
+            env_file=ROOT / ".env", log=print)
 
         try:
             for harness_id in harness_ids:
@@ -266,6 +330,7 @@ def cmd_run(args) -> int:
                     endpoint=endpoint,
                     boot_seconds=boot_seconds,
                     readiness_timeout=None if args.no_up else ready_timeout,
+                    loaded_config=loaded_config,
                 )
                 path = record.write(rec, RESULTS)
                 written.append(path)
@@ -278,6 +343,9 @@ def cmd_run(args) -> int:
         finally:
             if not args.no_up and not args.keep_up:
                 _bring_down(gateway_id)
+        # The quotable summary: a reader should be able to put the captured
+        # configuration in a report without opening the JSON.
+        print(configcapture.render_summary(loaded_config), flush=True)
 
     if written:
         index = record.build_index(RESULTS)
@@ -381,19 +449,31 @@ def cmd_tests_run(args) -> int:
         endpoint = args.endpoint or gw["endpoint"]
         ready, detail = True, "assumed running (--no-up)"
         boot_seconds = None
+        # Defined here, not only in cmd_run: this path reads it for the compose
+        # fallback state and passed it to _bring_up, and in the p08-p10 tree the
+        # name was never bound on this path, so `tests run` raised NameError before
+        # the first test whenever it started the profile itself.
+        up_state: dict = {}
         ready_timeout = _readiness_timeout(gw, args.timeout)
         if not args.no_up:
             print(f"[{gateway_id}] starting profile {gw['profile']} ...", flush=True)
-            ready, detail, boot_seconds = _bring_up(gateway_id, ready_timeout, print)
+            ready, detail, boot_seconds = _bring_up(gateway_id, ready_timeout, print, up_state)
             print(f"[{gateway_id}] {detail}"
                   + (f" (ready in {boot_seconds}s of a {ready_timeout:g}s window)" if boot_seconds else ""),
                   flush=True)
+        # Before the tests run, and after readiness, so the container exists: this is
+        # the capture that makes a failed authorization row tell two causes apart.
+        # capture_safe never raises; a capture that fails is a gap in the record.
+        loaded_config = configcapture.capture_safe(
+            gateway_id, endpoint=endpoint, raw_dir=RESULTS / "raw",
+            env_file=ROOT / ".env", log=print)
         try:
             rec = pilot.run_gateway(
                 gateway_id, endpoint=endpoint, results_dir=RESULTS, ready=ready,
                 up_detail=detail, selected=args.test, timeout=args.harness_timeout,
-                boot_seconds=boot_seconds,
-                readiness_timeout=None if args.no_up else ready_timeout)
+                boot_seconds=boot_seconds, db_state=up_state.get("db"),
+                readiness_timeout=None if args.no_up else ready_timeout,
+                loaded_config=loaded_config)
         finally:
             if not args.no_up and not args.keep_up:
                 _bring_down(gateway_id)
@@ -402,12 +482,63 @@ def cmd_tests_run(args) -> int:
         print(f"[{gateway_id}/pilot] {rec['run']['run_status']}: {pilot.summary_line(rec)} -> {path.name}")
         for row in rec["results"]:
             print(f"    {row['test_id']}  {row['result']:8} {row['test_name']}")
+        print(configcapture.render_summary(rec.get("loaded_config") or {}), flush=True)
 
     if not written:
         print("no records written", file=sys.stderr)
         return 1
     index = record.build_index(RESULTS)
     print(f"index written: {index.relative_to(ROOT)}")
+    return 0
+
+
+def cmd_config(args) -> int:
+    """Capture a live gateway's loaded configuration on its own.
+
+    This exists so the capture can be checked without a six-second test run behind
+    it: point it at a gateway that is already up, read the summary, and only then
+    believe the block that a full run would write. `--selftest` runs the capture
+    against hand-written fixtures instead, which is all that is possible where
+    there is no Docker daemon.
+    """
+    if args.selftest:
+        from runner import configcapture_selftest
+
+        return configcapture_selftest.run()
+
+    targets = gateways.GATEWAY_IDS if args.all else [args.gateway]
+    written: list[Path] = []
+    unavailable: list[str] = []
+    for gateway_id in targets:
+        gw = gateways.get(gateway_id)
+        endpoint = args.endpoint or gw["endpoint"]
+        block = configcapture.capture_safe(
+            gateway_id, endpoint=endpoint, raw_dir=RESULTS / "raw",
+            env_file=ROOT / ".env", log=None)
+        if not args.quiet:
+            print(configcapture.render_summary(block))
+        if args.json:
+            print(json.dumps(block, indent=2, sort_keys=False))
+        if args.out:
+            out = Path(args.out)
+            if len(targets) > 1:
+                out.mkdir(parents=True, exist_ok=True)
+                out = out / f"loaded-config-{gateway_id}.json"
+            else:
+                out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(json.dumps(block, indent=2, sort_keys=False) + "\n", encoding="utf-8")
+            written.append(out)
+        # A capture that could not read the container is reported as such, and the
+        # exit code says so: 2, not 1, because nothing about the gateway is known
+        # to be wrong - the capture simply could not look.
+        if block.get("status") == "unavailable":
+            unavailable.append(f"{gateway_id}: {block.get('reason')}")
+    if written:
+        print(f"written: {', '.join(str(w) for w in written)}")
+    if unavailable and not args.allow_unavailable:
+        for line in unavailable:
+            print(f"capture unavailable: {line}", file=sys.stderr)
+        return 2
     return 0
 
 
@@ -441,6 +572,20 @@ def build_parser() -> argparse.ArgumentParser:
     sc = sub.add_parser("scorecard", help="build the standalone scorecard page")
     sc.add_argument("--out", help="output path (default dist/index.html)")
     sc.set_defaults(func=cmd_scorecard)
+
+    cfg = sub.add_parser(
+        "config", help="capture what a running gateway actually loaded, on its own")
+    cfg.add_argument("--gateway", choices=gateways.GATEWAY_IDS)
+    cfg.add_argument("--all", action="store_true", help="every gateway, in turn")
+    cfg.add_argument("--endpoint", help="override the gateway base URL")
+    cfg.add_argument("--json", action="store_true", help="print the block as JSON")
+    cfg.add_argument("--out", help="write the block here (a directory when --all)")
+    cfg.add_argument("--quiet", action="store_true", help="only what --json or --out produce")
+    cfg.add_argument("--selftest", action="store_true",
+                     help="run the capture against tests/fixtures/config-capture; no gateway, no Docker")
+    cfg.add_argument("--allow-unavailable", action="store_true",
+                     help="exit 0 even when the capture could not read the container")
+    cfg.set_defaults(func=cmd_config)
 
     tests = sub.add_parser("tests", help="the twelve pilot tests from the claims matrix shortlist")
     tsub = tests.add_subparsers(dest="tests_command", required=True)
@@ -478,5 +623,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if args.command == "tests" and args.tests_command == "run" and not args.all and not args.gateway:
         print("pass --gateway <id> or --all", file=sys.stderr)
+        return 2
+    if args.command == "config" and not args.selftest and not args.all and not args.gateway:
+        print("pass --gateway <id>, --all, or --selftest", file=sys.stderr)
         return 2
     return args.func(args)

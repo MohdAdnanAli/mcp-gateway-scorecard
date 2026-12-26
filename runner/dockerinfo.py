@@ -72,6 +72,39 @@ def image_labels(image: str) -> dict:
         return {}
 
 
+def service_health(profile: str, service: str, cwd: str | None = None) -> str | None:
+    """The Compose health status of one service, or None when it has none.
+
+    Read from `docker compose ps --format json`, which reports what the container
+    itself says ("healthy", "starting", "unhealthy"), not what we hope. A service
+    with no healthcheck reports no Health field, and the caller decides what that
+    means rather than guessing here.
+    """
+    code, out, _ = compose(profile, "ps", cwd=cwd, extra=["--format", "json", service])
+    if code != 0 or not out:
+        return None
+    rows: list[dict] = []
+    try:
+        parsed = json.loads(out)
+        rows = parsed if isinstance(parsed, list) else [parsed]
+    except json.JSONDecodeError:
+        for line in out.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rows.append(json.loads(line))
+            except json.JSONDecodeError:
+                continue
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        health = row.get("Health") or row.get("health")
+        if isinstance(health, str) and health:
+            return health.lower()
+    return None
+
+
 def compose(profile: str, action: str, cwd: str | None = None, extra: list[str] | None = None) -> tuple[int, str, str]:
     args = ["docker", "compose", "--profile", profile, action]
     if extra:

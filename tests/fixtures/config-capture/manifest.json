@@ -1,0 +1,62 @@
+{
+  "_comment": "How the fixture sources answer. Hand-written; see README.md. Service -> container, host path -> file, 'METHOD url' -> response. An HTTP entry with status 0 is a connection that never opened, which is what a loopback-bound admin port looks like from outside the container.",
+  "services": {
+    "agentgateway": {
+      "container_id": "3f9a1c2e8b7d4a6f0e5c1b9d8a7f6e3c2b1a0d9e8f7c6b5a4d3e2f1a0b9c8d7e",
+      "inspect": "inspect-agentgateway.json"
+    },
+    "contextforge": {
+      "container_id": "7c1e4b93a2d5f8061e9c3b7a4d2f5e8b1c4a7d0e3f6b9c2a5d8e1f4b7c0a3d6e",
+      "inspect": "inspect-contextforge.json"
+    },
+    "docker-mcp-gateway": {
+      "container_id": "b2d5f8061e9c3b7a4d2f5e8b1c4a7d0e3f6b9c2a5d8e1f4b7c0a3d6e7c1e4b93",
+      "inspect": "inspect-docker-mcp-gateway.json"
+    },
+    "microsoft-mcp-gateway": {
+      "container_id": "d8e1f4b7c0a3d6e7c1e4b93a2d5f8061e9c3b7a4d2f5e8b1c4a7d0e3f6b9c2a5",
+      "inspect": "inspect-microsoft.json"
+    }
+  },
+  "image_digests": {
+    "sha256:1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f809": "sha256:8f14e45fceea167a5a36dedd4bea2543e1b7f0e6b4c1d9a7f3e5b2c8d6a4f0e1",
+    "sha256:2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a": "sha256:63eaf2348f4008ba5427dd2e52da7321dcfb4f89b97ddbfef111deb8f6e41ef2",
+    "sha256:3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b": "sha256:9d0c1e5a4b3f2d6c8e7a5b4d3c2f1e0a9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d4e",
+    "sha256:4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c": "sha256:2a7c9e1d3f5b7a9c1e3d5f7b9a1c3e5d7f9b1a3c5e7d9f1b3a5c7e9d1f3b5a7c"
+  },
+  "files": {
+    "/home/runner/mcp-gateway-scorecard/gateways/agentgateway/config.yaml": "files/agentgateway-config.yaml",
+    "/home/runner/mcp-gateway-scorecard/gateways/docker-mcp-gateway/catalog.yaml": "files/docker-mcp-gateway-catalog.yaml"
+  },
+  "http": {
+    "GET http://172.18.0.4:15000/config_dump": {"status": 0, "error": "URLError: [Errno 111] Connection refused"},
+    "GET http://172.18.0.3:4444/health": {"status": 200, "body": "endpoints/contextforge-health.json"},
+    "GET http://127.0.0.1:4444/health": {"status": 200, "body": "endpoints/contextforge-health.json"},
+    "GET http://127.0.0.1:4444/ready": {"status": 200, "body": "endpoints/contextforge-ready.json"},
+    "GET http://127.0.0.1:4444/version": {"status": 200, "body": "endpoints/contextforge-version.json"},
+    "GET http://127.0.0.1:4444/rbac/roles": {"status": 200, "body": "endpoints/contextforge-rbac-roles.json"},
+    "GET http://127.0.0.1:4444/gateways": {"status": 200, "body": "endpoints/contextforge-gateways.json"},
+    "GET http://127.0.0.1:4444/admin/tools": {"status": 200, "body": "endpoints/contextforge-admin-tools.json"},
+    "POST http://127.0.0.1:4444/auth/login": {"status": 200, "body": "endpoints/contextforge-login.json"},
+    "GET http://127.0.0.1:8000/adapters": {"status": 401, "body": "endpoints/microsoft-unauthorized.json"},
+    "GET http://127.0.0.1:8000/tools": {"status": 0, "error": "URLError: [Errno 111] Connection refused"}
+  },
+  "exec": {
+    "3f9a1c2e8b7d4a6f0e5c1b9d8a7f6e3c2b1a0d9e8f7c6b5a4d3e2f1a0b9c8d7e": {
+      "curl": {"exit": 126, "stderr": "OCI runtime exec failed: exec failed: unable to start container process: exec: \"curl\": executable file not found in $PATH: unknown"},
+      "wget": {"exit": 126, "stderr": "OCI runtime exec failed: exec failed: unable to start container process: exec: \"wget\": executable file not found in $PATH: unknown"},
+      "python3": {"exit": 126, "stderr": "OCI runtime exec failed: exec failed: unable to start container process: exec: \"python3\": executable file not found in $PATH: unknown"},
+      "node": {"exit": 126, "stderr": "OCI runtime exec failed: exec failed: unable to start container process: exec: \"node\": executable file not found in $PATH: unknown"}
+    },
+    "7c1e4b93a2d5f8061e9c3b7a4d2f5e8b1c4a7d0e3f6b9c2a5d8e1f4b7c0a3d6e": {
+      "curl": {"exit": 0, "stdout_file": "endpoints/contextforge-health.json"},
+      "python3": {"exit": 0, "stdout_file": "endpoints/contextforge-health.json"}
+    },
+    "b2d5f8061e9c3b7a4d2f5e8b1c4a7d0e3f6b9c2a5d8e1f4b7c0a3d6e7c1e4b93": {
+      "curl": {"exit": 0, "stdout_file": "files/docker-mcp-gateway-catalog.yaml"}
+    },
+    "d8e1f4b7c0a3d6e7c1e4b93a2d5f8061e9c3b7a4d2f5e8b1c4a7d0e3f6b9c2a5": {
+      "curl": {"exit": 1, "stderr": "Error response from daemon: container is not running"}
+    }
+  }
+}

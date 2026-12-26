@@ -1,4 +1,4 @@
-.PHONY: reproduce scorecard validate list clean tests pilot idp-tokens
+.PHONY: reproduce scorecard validate list clean tests pilot idp-tokens config-selftest
 
 reproduce:            ## one command: every gateway, both harnesses, rebuild page
 	./reproduce.sh
@@ -20,6 +20,9 @@ validate:             ## check every result file against the schema
 
 list:                 ## gateways and harness adapters
 	python3 -m runner list
+
+config-selftest:      ## check the loaded-config capture against its fixtures (no Docker)
+	python3 -m runner config --selftest
 
 clean:
 	rm -rf dist results/raw __pycache__ runner/__pycache__ runner/adapters/__pycache__

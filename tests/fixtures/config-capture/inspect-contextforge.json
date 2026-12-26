@@ -1,0 +1,78 @@
+[
+  {
+    "Id": "7c1e4b93a2d5f8061e9c3b7a4d2f5e8b1c4a7d0e3f6b9c2a5d8e1f4b7c0a3d6e",
+    "Created": "2026-12-25T12:45:31.882014477Z",
+    "Path": "sh",
+    "Args": ["-c", "mkdir -p /app/data && exec ./docker-entrypoint.sh"],
+    "State": {
+      "Status": "running",
+      "Running": true,
+      "Pid": 4198,
+      "ExitCode": 0,
+      "StartedAt": "2026-12-25T12:45:32.451200913Z"
+    },
+    "Image": "sha256:2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a",
+    "Name": "/mcp-gateway-scorecard-contextforge-1",
+    "RestartCount": 0,
+    "HostConfig": {
+      "Binds": [
+        "/home/runner/mcp-gateway-scorecard/gateways/contextforge/keys:/keys:ro"
+      ],
+      "PortBindings": {"4444/tcp": [{"HostIp": "", "HostPort": "4444"}]},
+      "RestartPolicy": {"Name": "no", "MaximumRetryCount": 0},
+      "NetworkMode": "mcp-gateway-scorecard"
+    },
+    "Mounts": [
+      {
+        "Type": "bind",
+        "Source": "/home/runner/mcp-gateway-scorecard/gateways/contextforge/keys",
+        "Destination": "/keys",
+        "Mode": "ro",
+        "RW": false,
+        "Propagation": "rprivate"
+      }
+    ],
+    "Config": {
+      "Hostname": "7c1e4b93a2d5",
+      "Image": "ghcr.io/ibm/mcp-context-forge:v1.1.2",
+      "Entrypoint": null,
+      "Cmd": ["sh", "-c", "mkdir -p /app/data && exec ./docker-entrypoint.sh"],
+      "WorkingDir": "/app",
+      "User": "",
+      "ExposedPorts": {"4444/tcp": {}},
+      "Env": [
+        "HOST=0.0.0.0",
+        "PORT=4444",
+        "MCPGATEWAY_UI_ENABLED=true",
+        "MCPGATEWAY_ADMIN_API_ENABLED=true",
+        "AUTH_REQUIRED=true",
+        "JWT_SECRET_KEY=fixture-jwt-secret-2b7f9c41d8e6a05f",
+        "AUTH_ENCRYPTION_SECRET=fixture-auth-encryption-secret-6d1e4b93",
+        "PLATFORM_ADMIN_EMAIL=admin@example.com",
+        "PLATFORM_ADMIN_PASSWORD=fixture-admin-pw-7a2c5e",
+        "DEFAULT_USER_PASSWORD=fixture-default-pw-3f9b1d",
+        "PLATFORM_ADMIN_FULL_NAME=Platform Administrator",
+        "DATABASE_URL=postgresql+psycopg://postgres:fixture-db-pass-5e8c2a@contextforge-db:5432/mcp",
+        "SECURE_COOKIES=false",
+        "JWT_ALGORITHM=RS256",
+        "JWT_PUBLIC_KEY_PATH=/keys/idp-public.pem",
+        "JWT_PRIVATE_KEY_PATH=/keys/idp-private.pem",
+        "JWT_AUDIENCE=mcp-gateway-scorecard",
+        "JWT_ISSUER=http://127.0.0.1:8088",
+        "SSRF_ALLOW_PRIVATE_NETWORKS=true",
+        "PATH=/usr/local/bin:/usr/bin:/bin"
+      ],
+      "Labels": {
+        "com.docker.compose.project": "mcp-gateway-scorecard",
+        "com.docker.compose.service": "contextforge",
+        "org.opencontainers.image.version": "amd64-ddc60dad6a825646bfb149c72d9d835fac80fceb"
+      }
+    },
+    "NetworkSettings": {
+      "Ports": {"4444/tcp": [{"HostIp": "0.0.0.0", "HostPort": "4444"}]},
+      "Networks": {
+        "mcp-gateway-scorecard": {"IPAddress": "172.18.0.3", "Gateway": "172.18.0.1"}
+      }
+    }
+  }
+]

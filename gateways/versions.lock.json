@@ -1,6 +1,6 @@
 {
   "note": "Pinned versions the scorecard runs against. Update deliberately, in a commit, so a score is always tied to a known image. release_api is what the GitHub Actions release watcher polls.",
-  "locked_at": "2026-12-20",
+  "locked_at": "2026-12-25",
   "gateways": {
     "docker-mcp-gateway": {
       "name": "Docker MCP Gateway",
@@ -48,6 +48,15 @@
       "package": "mcp-attest (PyPI)",
       "version_seen": "1.3.2",
       "pinned_in": "requirements.txt"
+    }
+  },
+  "supporting_services": {
+    "contextforge-db": {
+      "name": "Postgres, the store behind IBM ContextForge",
+      "image": "postgres:18-alpine",
+      "image_env": "CONTEXTFORGE_DB_IMAGE",
+      "profile": "contextforge",
+      "why": "The gateway's tool registry, users and token revocations live here. It is a separate service so that P08 can stop it, confirm the outage, and start it again; upstream's own compose uses postgres:5432 for the same role."
     }
   }
 }
