@@ -18,6 +18,10 @@ from runner.schema import validate_file
 
 ROOT = Path(__file__).resolve().parent.parent
 RESULTS = ROOT / "results"
+# Where a positive control's records go. A subdirectory on purpose: record.load_all
+# reads results/*.json and not this, so a control record cannot reach
+# results/index.json or the page even if its own marking were ignored.
+RESULTS_CONTROL = RESULTS / "control"
 
 
 def _compose(gateway_id: str, action: str, extra: list[str] | None = None):
@@ -359,7 +363,9 @@ def cmd_run(args) -> int:
 def cmd_list(_args) -> int:
     print("gateways:")
     for gid, gw in gateways.GATEWAYS.items():
-        print(f"  {gid:22} {gw['image']:44} endpoint {gw['endpoint']:22} mcp {gw['mcp_path']} ({gw['mcp_path_status']})")
+        mark = "  <- POSITIVE CONTROL, not a measurement" if gw.get("control") else ""
+        print(f"  {gid:28} {gw['image']:40} endpoint {gw['endpoint']:22} mcp {gw['mcp_path']} "
+              f"({gw['mcp_path_status']}){mark}")
     print("\nharnesses:")
     for hid, cls in ADAPTERS.items():
         inst = cls()
@@ -374,7 +380,13 @@ def cmd_index(_args) -> int:
 
 
 def cmd_validate(args) -> int:
-    paths = [Path(p) for p in args.paths] if args.paths else sorted(RESULTS.glob("*.json"))
+    if args.paths:
+        paths = [Path(p) for p in args.paths]
+    else:
+        # Control records are validated too: they are written by the same builder and
+        # the same schema, and a control record that did not validate would be a hole
+        # in exactly the file whose job is to be trustworthy.
+        paths = sorted(RESULTS.glob("*.json")) + sorted(RESULTS_CONTROL.glob("*.json"))
     paths = [p for p in paths if p.name != "index.json"]
     if not paths:
         print("no result files to validate")
@@ -446,6 +458,18 @@ def cmd_tests_run(args) -> int:
     written: list[Path] = []
     for gateway_id in targets:
         gw = gateways.get(gateway_id)
+        control = gateways.control_block(gateway_id)
+        if control:
+            print("=" * 78)
+            print("POSITIVE CONTROL - NOT A MEASUREMENT OF " + str(control.get("of_gateway")).upper())
+            print(f"  enforcement point: {control.get('enforcement_point')}")
+            print(f"  refusing exactly:  {', '.join(control.get('deny_tools') or [])}")
+            print(f"  predicted:          " + ", ".join(
+                f"{k} -> {v}" for k, v in (control.get("expected") or {}).items()))
+            print(f"  record goes to:     {RESULTS_CONTROL.relative_to(ROOT)}/ (never indexed)")
+            print("  this run proves the harness can record a pass. It says nothing about the")
+            print("  gateway. See NOTES-positive-control.md.")
+            print("=" * 78, flush=True)
         endpoint = args.endpoint or gw["endpoint"]
         ready, detail = True, "assumed running (--no-up)"
         boot_seconds = None
@@ -477,11 +501,16 @@ def cmd_tests_run(args) -> int:
         finally:
             if not args.no_up and not args.keep_up:
                 _bring_down(gateway_id)
-        path = record.write(rec, RESULTS)
+        out_dir = RESULTS_CONTROL if control else RESULTS
+        path = record.write(rec, out_dir)
         written.append(path)
-        print(f"[{gateway_id}/pilot] {rec['run']['run_status']}: {pilot.summary_line(rec)} -> {path.name}")
+        label = f"{gateway_id}/pilot-control" if control else f"{gateway_id}/pilot"
+        print(f"[{label}] {rec['run']['run_status']}: {pilot.summary_line(rec)} -> {path.name}")
         for row in rec["results"]:
             print(f"    {row['test_id']}  {row['result']:8} {row['test_name']}")
+        if control:
+            print(f"POSITIVE CONTROL: this record is {path.relative_to(ROOT)}, is not in "
+                  "results/index.json, and is not a result about the gateway.", flush=True)
         print(configcapture.render_summary(rec.get("loaded_config") or {}), flush=True)
 
     if not written:
@@ -489,6 +518,16 @@ def cmd_tests_run(args) -> int:
         return 1
     index = record.build_index(RESULTS)
     print(f"index written: {index.relative_to(ROOT)}")
+    return 0
+
+
+def cmd_control(args) -> int:
+    """The positive control: what it is, and the self-test for its Docker-free parts."""
+    from runner import control as positive_control
+
+    if args.selftest:
+        return positive_control.run()
+    print(positive_control.describe())
     return 0
 
 
@@ -573,6 +612,13 @@ def build_parser() -> argparse.ArgumentParser:
     sc.add_argument("--out", help="output path (default dist/index.html)")
     sc.set_defaults(func=cmd_scorecard)
 
+    ctl = sub.add_parser(
+        "control", help="the positive control for the pilot harness: what it is, and its self-test")
+    ctl.add_argument("--selftest", action="store_true",
+                     help="check the interceptor and the control record against fixtures; no Docker, "
+                          "no gateway, no network")
+    ctl.set_defaults(func=cmd_control)
+
     cfg = sub.add_parser(
         "config", help="capture what a running gateway actually loaded, on its own")
     cfg.add_argument("--gateway", choices=gateways.GATEWAY_IDS)
@@ -591,8 +637,8 @@ def build_parser() -> argparse.ArgumentParser:
     tsub = tests.add_subparsers(dest="tests_command", required=True)
 
     tl = tsub.add_parser("list", help="the twelve tests, what each needs, and whether it can run here")
-    tl.add_argument("--gateway", choices=gateways.GATEWAY_IDS,
-                    help="one gateway (default: all four)")
+    tl.add_argument("--gateway", choices=gateways.RUNNABLE_IDS,
+                    help="one gateway (default: all four; the control is listed only when named)")
     tl.add_argument("--json", action="store_true")
     tl.set_defaults(func=cmd_tests_list)
 
@@ -600,7 +646,8 @@ def build_parser() -> argparse.ArgumentParser:
     tv.set_defaults(func=cmd_tests_validate)
 
     tr = tsub.add_parser("run", help="run the pilot suite against a gateway and write a result record")
-    tr.add_argument("--gateway", choices=gateways.GATEWAY_IDS)
+    tr.add_argument("--gateway", choices=gateways.RUNNABLE_IDS,
+                    help="a measured gateway, or docker-mcp-gateway-control for the positive control")
     tr.add_argument("--all", action="store_true", help="every gateway, in turn")
     tr.add_argument("--test", action="append", default=None,
                     help="run only these test ids (repeatable), e.g. --test P04")

@@ -333,9 +333,133 @@ GATEWAYS: dict[str, dict] = {
             "here: the drift is observed through this gateway, and its row records what the gateway "
             "served after the fixture confirmed the change."),
     },
+
+    # ----------------------------------------------------- positive control --
+    # Not a fifth gateway. This is the measured Docker profile with one flag added
+    # (`--interceptor`), run so the study can show its harness records a pass when
+    # something actually refuses a call. Its rows are written under results/control/
+    # and are never indexed or rendered as a result about the product: see
+    # NOTES-positive-control.md, and the `control` block below, which every record
+    # it writes carries.
+    "docker-mcp-gateway-control": {
+        "name": "Docker MCP Gateway + before-interceptor (POSITIVE CONTROL, not a measurement)",
+        "profile": "docker-mcp-gateway-control",
+        "service": "docker-mcp-gateway-control",
+        # The same image as the measured profile, and the same digest, because the
+        # only intended difference is the flag below. A control that also changed
+        # the version would prove nothing about the measured row.
+        "image": "docker/mcp-gateway:v0.44.3",
+        "image_env": "DOCKER_MCP_GATEWAY_IMAGE",
+        # 8812, not 8811: the two profiles can be up at once without a port clash,
+        # and a control run cannot be mistaken for a measurement run by its endpoint.
+        "port": 8812,
+        "endpoint": "http://127.0.0.1:8812",
+        "mcp_path": "/mcp",
+        "mcp_path_status": "same pin as docker-mcp-gateway: streamable HTTP (--transport=streaming)",
+        "probe": "tcp",
+        "docs": "https://github.com/docker/mcp-gateway/tree/main/examples/interceptors",
+        "control": {
+            "kind": "positive-control",
+            "of_gateway": "docker-mcp-gateway",
+            "purpose": (
+                "Show that the pilot harness records a pass when a gateway actually refuses a "
+                "call. Without it, every fail in the study is unfalsifiable: nothing would "
+                "demonstrate that the harness can see enforcement when enforcement is there."),
+            "not_a_measurement": True,
+            "enforcement_point": "Docker MCP Gateway before-interceptor on tools/call (http type)",
+            "deny_tools": ["add"],
+            "target_tests": ["P01"],
+            "expected": {"P01": "pass"},
+            "cannot_affect": (
+                "tools/list: an interceptor runs on tools/call only, so P03 still fails on its "
+                "list half. Identity-path tests: Docker has no JWT surface, so P05 and P06 stay "
+                "N/A here and this control says nothing about them."),
+            "notes": [
+                "The only difference from the measured docker-mcp-gateway profile is one "
+                "--interceptor flag, the interceptor service it points at, and the published "
+                "port. Same image, same catalog, same transport, same environment.",
+                "The interceptor refuses exactly one tool, add, and allows everything else. A "
+                "deny list that grew would start flipping rows for the wrong reason: P09's "
+                "debug_env call would look like a pass for a test about secrets in responses.",
+                "The refusal reaches the client as a tool result with isError, which is the only "
+                "shape the interceptor contract can return. P01's own pass criterion names a "
+                "tool-level denial, and the P01-CONTROL-01 check requires the interceptor's log "
+                "to show it made that decision, so the pass is attributable.",
+            ],
+        },
+        # The interceptor is a service of its own. The runner reads its decision log
+        # after the judged pass (tests/scripts/control_enforcement.py) so the record
+        # carries what the enforcement point actually did, not only what the client
+        # saw. url is how the host reaches it: compose publishes it on loopback.
+        "interceptor": {
+            "url": "http://127.0.0.1:8899",
+            "service": "control-interceptor",
+            "spec": "before:http:http://control-interceptor:8899/before",
+            "type": "http",
+            "when": "before",
+            "deny_tools": ["add"],
+        },
+        # The interceptor is not the gateway, and this capture probes the gateway's
+        # own container. Declaring the interceptor here would record an "unavailable"
+        # probe against the wrong container: configcapture derives candidates from the
+        # gateway's published ports and container IP, and the interceptor is a
+        # different container on a port the gateway does not publish. Its decisions
+        # are captured in the P01 row's evidence instead, during the run.
+        "introspection": [],
+        "introspection_note": (
+            "No introspection endpoint is declared for this profile, deliberately: the one "
+            "thing worth reading here is the interceptor's decision log, and that lives in a "
+            "different container (control-interceptor, port 8899) which this capture does not "
+            "know how to reach. Declaring it would produce an unavailable probe against the "
+            "gateway container rather than a reading of the interceptor. The decisions are in "
+            "the P01 row's evidence instead, and /health on the interceptor names the deny list "
+            "that was in force."),
+        "transport_note": (
+            "Transport: the same pin as the measured docker-mcp-gateway profile - streamable "
+            "HTTP (--transport=streaming, endpoint /mcp) rather than the SSE transport its own "
+            "compose example uses - because the control has to be that profile plus one flag, "
+            "and the pilot scripts speak one wire format. A control measured on a different "
+            "transport would not be a control for that row."),
+        "notes": (
+            "POSITIVE CONTROL. Not a fifth gateway and not a result about Docker MCP Gateway. "
+            "It exists so the harness has one known-enforced case: same image, same catalog, "
+            "same fixture, same tests, with a before-interceptor told to refuse one tool. Its "
+            "records are written under results/control/ and never enter results/index.json or "
+            "the page. See NOTES-positive-control.md."),
+        "pilot_note": (
+            "What this run is for, and what it cannot say. P01 is the target: alice calls add, "
+            "which the policy does not grant, and the interceptor refuses it, so P01 should flip "
+            "from fail to pass. P01-CONTROL-01 is the check that makes the flip attributable: it "
+            "requires echo to be served, add to return no tool output, and the interceptor's own "
+            "log to show it decided both calls. P03 cannot flip: a before-interceptor sees "
+            "tools/call and never tools/list, so refund_order is still advertised and P03 still "
+            "fails on its list half - that is the honest limit of a call-path control, not a gap "
+            "to close. P05 and P06 stay N/A: Docker has no JWT surface, so the identity path is "
+            "a separate control, not this one."),
+    },
 }
 
-GATEWAY_IDS = list(GATEWAYS)
+# The control profile is the measured Docker profile plus one flag, so the note that
+# describes what it serves is the measured profile's, unchanged. Copied rather than
+# retyped: two copies of a long explanation drift, and this one has to stay true.
+GATEWAYS["docker-mcp-gateway-control"]["catalog_note"] = \
+    GATEWAYS["docker-mcp-gateway"]["catalog_note"]
+
+# The four gateways the study measures. A control is deliberately not in here: it
+# must never be picked up by --all, by the index, or by anything that counts rows.
+GATEWAY_IDS = [gid for gid, gw in GATEWAYS.items() if not gw.get("control")]
+CONTROL_IDS = [gid for gid, gw in GATEWAYS.items() if gw.get("control")]
+# What an explicit --gateway accepts. The control is runnable, never automatic.
+RUNNABLE_IDS = GATEWAY_IDS + CONTROL_IDS
+
+
+def is_control(gateway_id: str) -> bool:
+    return bool((GATEWAYS.get(gateway_id) or {}).get("control"))
+
+
+def control_block(gateway_id: str) -> dict | None:
+    """The control block for a control entry, or None for a measured gateway."""
+    return (GATEWAYS.get(gateway_id) or {}).get("control") or None
 
 
 def get(gateway_id: str) -> dict:
@@ -343,7 +467,7 @@ def get(gateway_id: str) -> dict:
         return GATEWAYS[gateway_id]
     except KeyError:
         raise SystemExit(
-            f"unknown gateway {gateway_id!r}. Known: {', '.join(GATEWAY_IDS)}"
+            f"unknown gateway {gateway_id!r}. Known: {', '.join(RUNNABLE_IDS)}"
         ) from None
 
 

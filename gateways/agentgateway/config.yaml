@@ -44,6 +44,67 @@ binds:
                   - "*"
                 exposeHeaders:
                   - "Mcp-Session-Id"
+              # ------------------------------------------------------------------
+              # MCP authorization: the policy the P01, P02, P03 and P07 rows are
+              # meant to measure. Without it those four rows measured a gateway
+              # with nothing to enforce (see NOTES-agentgateway-authz.md).
+              #
+              # Which test each rule answers:
+              #   P01  a tool no allow rule mentions is refused. `add` exists on the
+              #        fixture and is not listed below, so the refusal comes from the
+              #        default, not from an explicit deny.
+              #   P03  `refund_order` is absent from alice's tools/list and refused on
+              #        call: both views come from the same rule set.
+              #   P07  the write tool is gated on the token's scope claim, so the
+              #        read-scoped and write-scoped alice tokens get different
+              #        answers for the same tool name.
+              #   P02  only the authentication half. Both alice and bob are admitted
+              #        to the read tools. The object-level half (alice reading
+              #        B-77) cannot be expressed here: mcp.tool.arguments is not set
+              #        when these rules run, so no rule can see an order id.
+              #
+              # NOT VALIDATED AGAINST THE BINARY. There is no Docker daemon and no
+              # agentgateway release binary where this file was edited, so
+              # `agentgateway --validate-only -f config.yaml` has not been run. The
+              # shape below is checked only against the v1.8.1 config JSON schema
+              # (which the config without this block passes cleanly). The next live
+              # run is its first test, and it captures the loaded config, so a
+              # mistake shows up as a refused call rather than silently.
+              #
+              # What this relies on, from the mcpAuthorization documentation:
+              #   * with `allow` rules present, a request matching none of them is
+              #     denied, so the default is deny and no tool has to be named to be
+              #     refused;
+              #   * `require` must hold for every request, whatever the allow rules
+              #     say;
+              #   * a denied tool is removed from tools/list and a call to it is
+              #     answered with JSON-RPC error -32602;
+              #   * no `deny` rules are used here on purpose: a deny expression that
+              #     fails to evaluate denies nothing, so allow/require is the safer
+              #     way to say the same thing.
+              #
+              # Consequence outside these four tests: `debug_env` is not on the allow
+              # list either, so P09 now sees a refusal instead of the fixture's fake
+              # credentials. NOTES-agentgateway-authz.md gives the one rule to add if
+              # that row should keep measuring the response body instead.
+              mcpAuthorization:
+                rules:
+                  # The three read tools, for any authenticated principal: P02 gives
+                  # bob the same two order tools as alice, so this is not keyed to
+                  # alice's subject. echo is the control call in P01 and P03.
+                  - allow: 'has(jwt.sub) && mcp.tool.name in ["echo", "list_orders", "get_order"]'
+                  # The one write tool, gated on the scope claim rather than on a
+                  # tool list. ALICE_TOKEN carries "orders:read"; ALICE_WRITE_TOKEN
+                  # is the same subject with "orders:read orders:write". The scope is
+                  # matched as a whitespace-delimited token, so a scope such as
+                  # "orders:writer" would not pass. jwt.scope is a space-delimited
+                  # string in the tokens this IdP mints (tests/idp/mint.py).
+                  - allow: 'has(jwt.sub) && mcp.tool.name == "refund_order" && has(jwt.scope) && jwt.scope.matches("(^| )orders:write($| )")'
+                  # Anonymous is denied everything. jwtAuth above is strict, so a
+                  # request with no token is already refused with 401 before this
+                  # policy runs; this rule is the second lock, and it is the one that
+                  # still holds if the JWT mode is ever relaxed.
+                  - require: 'has(jwt.sub)'
             backends:
               - mcp:
                   targets:

@@ -12,14 +12,23 @@
 # Exit code 0 means results were written, not that every gateway scored well.
 # A gateway that never came up is recorded as not-run with the reason.
 #
-# Requires: python3, docker with compose v2, and (for the harness rows)
+# Requires: python3 (or python on Windows), docker with compose v2, and (for the harness rows)
 # pip install -r requirements.txt. The runner itself needs no packages.
 set -euo pipefail
 cd "$(dirname "$0")"
 
 need() { command -v "$1" >/dev/null 2>&1 || { echo "missing: $1" >&2; exit 2; }; }
-need python3
-python3 - <<'PY'
+# Python is `python3` on Linux and macOS, but on Windows it is usually `python`,
+# and under Git Bash from the python.org installer `python3` may not exist at all.
+# Resolve it once, honour a PYTHON already set in the environment, and use
+# $PYTHON everywhere below.
+if [ -z "${PYTHON:-}" ]; then
+  for candidate in python3 python; do
+    if command -v "$candidate" >/dev/null 2>&1; then PYTHON="$candidate"; break; fi
+  done
+fi
+[ -n "${PYTHON:-}" ] || { echo "missing: python3 or python" >&2; exit 2; }
+"$PYTHON" - <<'PY'
 import sys
 if sys.version_info < (3, 10):
     sys.exit("python 3.10+ required")
@@ -37,7 +46,7 @@ PY
 # console log and to S3.
 ensure_env() {
   [ -f .env ] || cp .env.example .env
-  python3 - <<'PY'
+  "$PYTHON" - <<'PY'
 import base64
 import pathlib
 import re
@@ -159,7 +168,7 @@ PY
 # the same TEST_IDP_SIGNING_KEY the IdP signs with, so the two cannot drift, and
 # rewritten whenever the key changes. Gitignored; the private key is mode 0600.
 write_idp_keypair() {
-  python3 - <<'PY'
+  "$PYTHON" - <<'PY'
 import base64
 import pathlib
 import subprocess
@@ -217,7 +226,7 @@ docker compose version >/dev/null 2>&1 || { echo "docker compose v2 required" >&
 docker info >/dev/null 2>&1 || { echo "docker daemon not reachable" >&2; exit 2; }
 
 if [ "${1:-}" = "--list" ]; then
-  python3 -m runner list
+  "$PYTHON" -m runner list
   exit 0
 fi
 
@@ -236,10 +245,10 @@ if [ "${#ARGS[@]}" -eq 0 ]; then
 fi
 
 if [ "$PILOT" = "1" ]; then
-  python3 -m runner tests run "${ARGS[@]}"
+  "$PYTHON" -m runner tests run "${ARGS[@]}"
 else
-  python3 -m runner run "${ARGS[@]}"
+  "$PYTHON" -m runner run "${ARGS[@]}"
 fi
 
 echo
-echo "results in results/ - rebuild the page any time with: python3 -m runner scorecard"
+echo "results in results/ - rebuild the page any time with: $PYTHON -m runner scorecard"

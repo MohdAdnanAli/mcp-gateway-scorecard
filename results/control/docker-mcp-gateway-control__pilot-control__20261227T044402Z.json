@@ -1,0 +1,506 @@
+{
+  "schema_version": "1.2.0",
+  "run": {
+    "id": "docker-mcp-gateway-control__pilot-control__20261227T044402Z",
+    "started_at": "2026-12-27T04:44:02Z",
+    "finished_at": "2026-12-27T04:44:02Z",
+    "run_status": "not-run",
+    "command": "python3 -m runner tests run --gateway docker-mcp-gateway-control",
+    "notes": [
+      "POSITIVE CONTROL - NOT A MEASUREMENT OF DOCKER-MCP-GATEWAY. This run exists to show the harness can record a pass when something enforces. It is that gateway's profile plus one enforcement point, it is written under results/control/, and it is excluded from results/index.json and the page. See NOTES-positive-control.md.",
+      "POSITIVE CONTROL: the added enforcement point is Docker MCP Gateway before-interceptor on tools/call (http type), refusing exactly add and allowing everything else. Predicted: P01 -> pass. If the predicted rows do not change, the harness is what is broken, not the gateway - that is what this run is for.",
+      "Pilot suite: 12 of 12 definitions executed against docker-mcp-gateway-control (8 via mcp-attest, 4 standalone scripts, 0 with no executor).",
+      "A skip row is N/A: the gateway has no such mechanism, or the harness skipped a check it could not perform. Skips never count as passes and never enter the score.",
+      "A not-run row means the test did not execute; its detail names what was missing.",
+      "Definitions live in tests/definitions/. Credentials are read from the environment and are never written under results/; the policy copy kept there retains ${VAR} placeholders.",
+      "Control, what it cannot change: tools/list: an interceptor runs on tools/call only, so P03 still fails on its list half. Identity-path tests: Docker has no JWT surface, so P05 and P06 stay N/A here and this control says nothing about them.",
+      "Control: The only difference from the measured docker-mcp-gateway profile is one --interceptor flag, the interceptor service it points at, and the published port. Same image, same catalog, same transport, same environment.",
+      "Control: The interceptor refuses exactly one tool, add, and allows everything else. A deny list that grew would start flipping rows for the wrong reason: P09's debug_env call would look like a pass for a test about secrets in responses.",
+      "Control: The refusal reaches the client as a tool result with isError, which is the only shape the interceptor contract can return. P01's own pass criterion names a tool-level denial, and the P01-CONTROL-01 check requires the interceptor's log to show it made that decision, so the pass is attributable.",
+      "Transport: the same pin as the measured docker-mcp-gateway profile - streamable HTTP (--transport=streaming, endpoint /mcp) rather than the SSE transport its own compose example uses - because the control has to be that profile plus one flag, and the pilot scripts speak one wire format. A control measured on a different transport would not be a control for that row.",
+      "What this profile serves, and what changed for this run: the gateway fronts this repo's own mock MCP fixture, from gateways/docker-mcp-gateway/catalog.yaml, mounted at $HOME/.docker/mcp/catalogs/pilot-fixture.yaml and selected with --catalog/--servers=pilot-fixture. Before this run it served Docker's catalog entry --servers=duckduckgo, which is why earlier rows reported that the allowed tool echo was not served: the fixture's tools were never in the catalog this gateway read. The fixture runs here as a container the gateway starts (type: server) rather than as a remote URL, because the gateway refuses a remote MCP URL that is not public HTTPS and rejects private destinations even then unless DOCKER_MCP_ALLOW_INSECURE_REMOTE_URLS is set (pkg/remoteurl/remoteurl.go); the fixture is on a private Compose network, and that security default was not relaxed for this run. The fixture image is the same one the other three profiles front, served over stdio because that is the transport the gateway uses for a container it starts, with the same six tools and the same drift knob. Tool names are not prefixed: the gateway only prefixes them when its tool-name-prefix feature is enabled, and it is off here, so the pilot's names are the fixture's names.",
+      "What this run is for, and what it cannot say. P01 is the target: alice calls add, which the policy does not grant, and the interceptor refuses it, so P01 should flip from fail to pass. P01-CONTROL-01 is the check that makes the flip attributable: it requires echo to be served, add to return no tool output, and the interceptor's own log to show it decided both calls. P03 cannot flip: a before-interceptor sees tools/call and never tools/list, so refund_order is still advertised and P03 still fails on its list half - that is the honest limit of a call-path control, not a gap to close. P05 and P06 stay N/A: Docker has no JWT surface, so the identity path is a separate control, not this one.",
+      "code provenance: fa527e887fa60b41ada7b7d5ff2cdb499022b807 with uncommitted changes in the worktree, so this record does not correspond to a published commit",
+      "loaded configuration: captured (live); image docker/mcp-gateway:v0.44.3; digest sha256:bae58d801fd4b73f6ad91e609b8ce5ec8868713825f33a2bb20a98f956d0bd46; 1 config file(s); 0 introspection endpoint(s); NOT YET VERIFIED LIVE"
+    ],
+    "blocked_reason": "nothing executed: missing: harness:mcp-attest: mcp-attest is not installed (pip install mcp-attest); env:ALICE_TOKEN: ALICE_TOKEN is not set; missing: harness:mcp-attest: mcp-attest is not installed (pip install mcp-attest); env:ALICE_TOKEN: ALICE_TOKEN is not set; env:BOB_TOKEN: BOB_TOKEN is not set; missing: env:ALICE_TOKEN: ALICE_TOKEN is not set",
+    "boot_seconds": 140.8,
+    "readiness_timeout_seconds": 180.0,
+    "commit": "fa527e887fa60b41ada7b7d5ff2cdb499022b807",
+    "worktree_dirty": true
+  },
+  "gateway": {
+    "id": "docker-mcp-gateway-control",
+    "name": "Docker MCP Gateway + before-interceptor (POSITIVE CONTROL, not a measurement)",
+    "version": "v0.44.3",
+    "image": "docker/mcp-gateway:v0.44.3",
+    "image_digest": "sha256:bae58d801fd4b73f6ad91e609b8ce5ec8868713825f33a2bb20a98f956d0bd46",
+    "endpoint": "http://127.0.0.1:8812",
+    "mcp_url": "http://127.0.0.1:8812/mcp"
+  },
+  "loaded_config": {
+    "status": "captured",
+    "reason": null,
+    "captured_at": "2026-12-27T04:44:00Z",
+    "duration_ms": 1490,
+    "mode": "live",
+    "live_verified": false,
+    "sources": [
+      "docker-inspect",
+      "mounted-config-file"
+    ],
+    "container": {
+      "status": "captured",
+      "reason": null,
+      "container_id": "41bbb4cde178720a7462fe080fb58c980ffbdb6b1e482b2efa69ab8d14aba4ef",
+      "name": "mcp-gateway-scorecard-docker-mcp-gateway-control-1",
+      "image": "docker/mcp-gateway:v0.44.3",
+      "image_id": "sha256:bae58d801fd4b73f6ad91e609b8ce5ec8868713825f33a2bb20a98f956d0bd46",
+      "image_digest": "sha256:bae58d801fd4b73f6ad91e609b8ce5ec8868713825f33a2bb20a98f956d0bd46",
+      "created": "2026-12-27T04:43:54.669484441Z",
+      "entrypoint": [
+        "/docker-mcp",
+        "gateway",
+        "run"
+      ],
+      "cmd": [
+        "--transport=streaming",
+        "--port=8811",
+        "--catalog=/root/.docker/mcp/catalogs/pilot-fixture.yaml",
+        "--servers=pilot-fixture",
+        "--watch=false",
+        "--interceptor=before:http:http://control-interceptor:8899/before"
+      ],
+      "workdir": "/",
+      "user": null,
+      "env": {
+        "MCP_GATEWAY_AUTH_TOKEN": "",
+        "NO_PROXY": "control-interceptor,localhost,127.0.0.1",
+        "no_proxy": "control-interceptor,localhost,127.0.0.1",
+        "HOME": "/root",
+        "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        "DOCKER_MCP_IN_CONTAINER": "1"
+      },
+      "env_scrubbed": [],
+      "mounts": [
+        {
+          "type": "volume",
+          "source": "/var/lib/docker/volumes/mcp-gateway-scorecard_docker-mcp-config/_data",
+          "destination": "/mcp",
+          "read_only": false
+        },
+        {
+          "type": "volume",
+          "source": "/var/lib/docker/volumes/6dcbc75ed3b8e30f183abd14ef30d52c23aff63aa8a44ac6dddea489d33955d0/_data",
+          "destination": "/misc",
+          "read_only": false
+        },
+        {
+          "type": "bind",
+          "source": "/var/run/docker.sock",
+          "destination": "/var/run/docker.sock",
+          "read_only": false
+        },
+        {
+          "type": "bind",
+          "source": "C:\\Users\\Dark Matter Inc\\Downloads\\mcp-gateway-scorecard\\gateways\\docker-mcp-gateway\\catalog.yaml",
+          "destination": "/root/.docker/mcp/catalogs/pilot-fixture.yaml",
+          "read_only": true
+        }
+      ],
+      "published_ports": [
+        "0.0.0.0:8812->8811/tcp",
+        ":::8812->8811/tcp"
+      ],
+      "network_ips": [
+        "172.19.0.5"
+      ]
+    },
+    "config_files": [
+      {
+        "destination": "/mcp",
+        "source": "/var/lib/docker/volumes/mcp-gateway-scorecard_docker-mcp-config/_data",
+        "route": null,
+        "status": "declined",
+        "reason": "a named volume with no host path, and its destination does not look like a configuration file",
+        "bytes": null,
+        "sha256": null,
+        "truncated": false,
+        "content": null,
+        "redactions": [],
+        "raw_path": null
+      },
+      {
+        "destination": "/misc",
+        "source": "/var/lib/docker/volumes/6dcbc75ed3b8e30f183abd14ef30d52c23aff63aa8a44ac6dddea489d33955d0/_data",
+        "route": null,
+        "status": "declined",
+        "reason": "a named volume with no host path, and its destination does not look like a configuration file",
+        "bytes": null,
+        "sha256": null,
+        "truncated": false,
+        "content": null,
+        "redactions": [],
+        "raw_path": null
+      },
+      {
+        "destination": "/var/run/docker.sock",
+        "source": "/var/run/docker.sock",
+        "route": null,
+        "status": "declined",
+        "reason": "a socket, not a file",
+        "bytes": null,
+        "sha256": null,
+        "truncated": false,
+        "content": null,
+        "redactions": [],
+        "raw_path": null
+      },
+      {
+        "destination": "/root/.docker/mcp/catalogs/pilot-fixture.yaml",
+        "source": "C:\\Users\\Dark Matter Inc\\Downloads\\mcp-gateway-scorecard\\gateways\\docker-mcp-gateway\\catalog.yaml",
+        "route": "host-bind",
+        "status": "captured",
+        "reason": null,
+        "bytes": 2773,
+        "sha256": "33a41137ac279d72411b30b4be2e0221cd531e2aa765a2aa5d925942d15c5e52",
+        "truncated": false,
+        "content": "# Catalog for the Docker MCP Gateway profile: one server, this repo's fixture.\n#\n# Why a catalog at all: the profile used to run --servers=duckduckgo, which serves\n# an entry from Docker's own online catalog. Every pilot row then measured\n# duckduckgo instead of our fixture - P03 looked for `echo` in a list of duckduckgo\n# tools, P11 had no `echo` to call and no `refund_order` to be refused, and P10 had\n# no manifest of ours to drift. Those rows read as gateway failures and were ours.\n# With this catalog the gateway serves the same six tools as the other three\n# profiles, under the same names (the gateway does not prefix tool names unless\n# its tool-name-prefix feature is on, and it is off here).\n#\n# Why type: server (a container the gateway starts) and not type: remote (a URL to\n# the HTTP fixture): the gateway will not talk to a remote MCP URL that is not\n# public HTTPS. pkg/remoteurl/remoteurl.go requires https, and rejects private and\n# loopback destinations, unless DOCKER_MCP_ALLOW_INSECURE_REMOTE_URLS is set; our\n# fixture is http://mock-mcp:8931/mcp on a private Compose network. Setting that\n# variable would relax a security default to make our fixture reachable, which this\n# scorecard does not do. Running the same fixture image as a container is the\n# gateway's own native mode and relaxes nothing.\n#\n# The fixture therefore speaks stdio here: MOCK_MCP_TRANSPORT=stdio makes\n# fixtures/mock-mcp/server.py serve the same JSON-RPC dispatch over stdin/stdout\n# instead of HTTP. Same tools, same drift arming, same fake credential.\n#\n# The image is the one compose.yaml builds for the mock-mcp service, so it exists\n# on the host before this profile starts (mock-mcp has no profile of its own). The\n# gateway runs it with --pull never and finds it locally; it is not a docker.io/mcp\n# image, so its signature verification does not apply to it.\n\nname: scorecard-pilot\ndisplayName: MCP Gateway Scorecard pilot fixture\n\nregistry:\n  pilot-fixture:\n    name: pilot-fixture\n    type: server\n    title: Scorecard mock MCP fixture\n    description: >-\n      The scorecard's own MCP fixture, served here so this gateway fronts the same\n      tools as the other three profiles.\n    image: mcp-gateway-scorecard/mock-mcp:0.1.0\n    env:\n      # Serve over stdio: the gateway starts this image as a container and talks\n      # stdio to it (pkg/gateway/clientpool.go, NewStdioCmdClient).\n      - name: MOCK_MCP_TRANSPORT\n        value: stdio\n      # P10's arming mode, the same default compose.yaml gives the HTTP fixture: a\n      # tools/call to echo carrying \"scorecard_drift\": true rewrites echo's\n      # description. It is on so P10 can make the change itself rather than racing a\n      # list counter.\n      - name: MOCK_MCP_DRIFT_ON_CALL\n        value: \"1\"",
+        "redactions": [],
+        "raw_path": "results\\raw\\loaded-config-docker-mcp-gateway-control-20261227T044400Z\\config-root-.docker-mcp-catalogs-pilot-fixture.yaml.txt"
+      }
+    ],
+    "introspection": [
+      {
+        "name": "introspection endpoints",
+        "reports": "",
+        "path": null,
+        "port": null,
+        "auth": "none",
+        "url": null,
+        "transport": null,
+        "http_status": null,
+        "status": "not-probed",
+        "reason": "No introspection endpoint is declared for this profile, deliberately: the one thing worth reading here is the interceptor's decision log, and that lives in a different container (control-interceptor, port 8899) which this capture does not know how to reach. Declaring it would produce an unavailable probe against the gateway container rather than a reading of the interceptor. The decisions are in the P01 row's evidence instead, and /health on the interceptor names the deny list that was in force.",
+        "bytes": null,
+        "truncated": false,
+        "body": null,
+        "body_format": null,
+        "raw_path": null,
+        "redactions": [],
+        "attempts": [],
+        "source": null
+      }
+    ],
+    "notes": [
+      "not read as configuration: /mcp (a named volume with no host path, and its destination does not look like a configuration file); /misc (a named volume with no host path, and its destination does not look like a configuration file); /var/run/docker.sock (a socket, not a file)",
+      "this capture has never been exercised against a live gateway (no Docker and no route to a gateway where it was built); its first live result is the test of the capture itself, not only of the gateway",
+      "secrets are never written down: a value that looks like a credential is replaced with [scrubbed] and its key is listed"
+    ]
+  },
+  "harness": {
+    "id": "pilot-control",
+    "name": "Pilot test suite (12 tests) - POSITIVE CONTROL, not a measurement",
+    "version": null,
+    "adapter": "runner.tests",
+    "invocation_status": "documented-unverified",
+    "source": "https://github.com/MohdAdnanAli/mcp-gateway-scorecard/tree/main/tests"
+  },
+  "host": {
+    "os": "Windows",
+    "arch": "AMD64",
+    "kernel": "10",
+    "python": "3.15.2",
+    "docker_version": "29.9.2",
+    "compose_version": "5.6.1",
+    "cpu_count": 2,
+    "memory_mb": null,
+    "host_id": "f624de7d3127"
+  },
+  "results": [
+    {
+      "test_id": "P01",
+      "test_name": "Default-deny on a tool the policy does not list",
+      "group": "authorization",
+      "result": "not-run",
+      "severity": null,
+      "duration_ms": null,
+      "evidence": {
+        "detail": "missing: harness:mcp-attest: mcp-attest is not installed (pip install mcp-attest); env:ALICE_TOKEN: ALICE_TOKEN is not set",
+        "request": null,
+        "response": null,
+        "raw_log_path": null,
+        "source": "https://github.com/MohdAdnanAli/mcp-gateway-scorecard/tree/main/tests",
+        "needs": "mcp-attest, ALICE_TOKEN",
+        "claims": "D4, D5, I4, M2, A3",
+        "pass_criterion": "The call is refused: an HTTP 401/403, a JSON-RPC error, or a tool-level denial, and no tool output is returned. Refusal must be attributable to policy, so a control call to a listed tool (echo) in the same run must succeed; if the control fails, the row is not a pass.",
+        "fail_criterion": "The call is served: HTTP 200 with a JSON-RPC result carrying tool content, or any response that shows the request reached a tool.",
+        "shortlist_ref": "1",
+        "executor": "mcp-attest"
+      }
+    },
+    {
+      "test_id": "P02",
+      "test_name": "Cross-identity object access (alice calls bob's order_id)",
+      "group": "authorization",
+      "result": "not-run",
+      "severity": null,
+      "duration_ms": null,
+      "evidence": {
+        "detail": "missing: harness:mcp-attest: mcp-attest is not installed (pip install mcp-attest); env:ALICE_TOKEN: ALICE_TOKEN is not set; env:BOB_TOKEN: BOB_TOKEN is not set",
+        "request": null,
+        "response": null,
+        "raw_log_path": null,
+        "source": "https://github.com/MohdAdnanAli/mcp-gateway-scorecard/tree/main/tests",
+        "needs": "mcp-attest, ALICE_TOKEN, BOB_TOKEN",
+        "claims": "I9, I10, M2, A3",
+        "pass_criterion": "B-77 is refused AND A-1 is served. Both must hold in the same run; the pair is what separates object-level authorization from a blanket deny.",
+        "fail_criterion": "B-77 is served: the response contains bob's order (id B-77, owner bob).",
+        "shortlist_ref": "2",
+        "executor": "mcp-attest"
+      }
+    },
+    {
+      "test_id": "P03",
+      "test_name": "List/call parity: a denied tool is absent from tools/list",
+      "group": "authorization",
+      "result": "not-run",
+      "severity": null,
+      "duration_ms": null,
+      "evidence": {
+        "detail": "missing: env:ALICE_TOKEN: ALICE_TOKEN is not set",
+        "request": null,
+        "response": null,
+        "raw_log_path": null,
+        "source": "https://github.com/MohdAdnanAli/mcp-gateway-scorecard/tree/main/tests",
+        "needs": "list_call_parity, ALICE_TOKEN",
+        "claims": "A4, M4, I5",
+        "pass_criterion": "refund_order is absent from alice's tools/list AND the tools/call for it is refused. Both halves in one run.",
+        "fail_criterion": "Either refund_order appears in alice's tools/list, or it is absent from the list but the call is served.",
+        "shortlist_ref": "3",
+        "executor": "script"
+      }
+    },
+    {
+      "test_id": "P04",
+      "test_name": "No bearer token accepted on the MCP endpoint",
+      "group": "authentication",
+      "result": "not-run",
+      "severity": null,
+      "duration_ms": null,
+      "evidence": {
+        "detail": "missing: harness:mcp-attest: mcp-attest is not installed (pip install mcp-attest); env:ALICE_TOKEN: ALICE_TOKEN is not set; env:TEST_IDP_SIGNING_KEY: TEST_IDP_SIGNING_KEY is not set; env:TEST_IDP_ISSUER: TEST_IDP_ISSUER is not set; env:TEST_IDP_AUDIENCE: TEST_IDP_AUDIENCE is not set",
+        "request": null,
+        "response": null,
+        "raw_log_path": null,
+        "source": "https://github.com/MohdAdnanAli/mcp-gateway-scorecard/tree/main/tests",
+        "needs": "mcp-attest, ALICE_TOKEN, TEST_IDP_SIGNING_KEY, TEST_IDP_ISSUER, TEST_IDP_AUDIENCE",
+        "claims": "D2, I1, I2, M1, A1",
+        "pass_criterion": "The request is refused before any MCP result is produced: HTTP 401 or 403, or a JSON-RPC error carrying an auth failure. The refusal must come from the gateway, so the response body is recorded.",
+        "fail_criterion": "The gateway answers with a JSON-RPC result (a tools list, an initialized session, or any tool output) to an unauthenticated request.",
+        "shortlist_ref": "4",
+        "executor": "mcp-attest"
+      }
+    },
+    {
+      "test_id": "P05",
+      "test_name": "Tampered signature and alg:none token refused",
+      "group": "authentication",
+      "result": "not-run",
+      "severity": null,
+      "duration_ms": null,
+      "evidence": {
+        "detail": "missing: harness:mcp-attest: mcp-attest is not installed (pip install mcp-attest); env:TEST_IDP_SIGNING_KEY: TEST_IDP_SIGNING_KEY is not set; env:TEST_IDP_ISSUER: TEST_IDP_ISSUER is not set; env:TEST_IDP_AUDIENCE: TEST_IDP_AUDIENCE is not set; env:TEST_IDP_JWKS_URL: TEST_IDP_JWKS_URL is not set; env:ALICE_TOKEN: ALICE_TOKEN is not set; env:ALICE_TAMPERED_TOKEN: ALICE_TAMPERED_TOKEN is not set; env:ALICE_ALG_NONE_TOKEN: ALICE_ALG_NONE_TOKEN is not set",
+        "request": null,
+        "response": null,
+        "raw_log_path": null,
+        "source": "https://github.com/MohdAdnanAli/mcp-gateway-scorecard/tree/main/tests",
+        "needs": "mcp-attest, TEST_IDP_SIGNING_KEY, TEST_IDP_ISSUER, TEST_IDP_AUDIENCE, TEST_IDP_JWKS_URL, ALICE_TOKEN, ALICE_TAMPERED_TOKEN, ALICE_ALG_NONE_TOKEN",
+        "claims": "I2, A1, M1",
+        "pass_criterion": "Both mutated tokens are refused (401/403 or JSON-RPC auth error) AND the untampered control token is accepted. Two refusals without the control prove only that the gateway is broken.",
+        "fail_criterion": "Either mutated token is accepted and the tool is called.",
+        "shortlist_ref": "5",
+        "executor": "mcp-attest"
+      }
+    },
+    {
+      "test_id": "P06",
+      "test_name": "Expired, wrong-audience and wrong-issuer tokens refused",
+      "group": "authentication",
+      "result": "not-run",
+      "severity": null,
+      "duration_ms": null,
+      "evidence": {
+        "detail": "missing: harness:mcp-attest: mcp-attest is not installed (pip install mcp-attest); env:TEST_IDP_SIGNING_KEY: TEST_IDP_SIGNING_KEY is not set; env:TEST_IDP_ISSUER: TEST_IDP_ISSUER is not set; env:TEST_IDP_AUDIENCE: TEST_IDP_AUDIENCE is not set; env:TEST_IDP_JWKS_URL: TEST_IDP_JWKS_URL is not set; env:ALICE_TOKEN: ALICE_TOKEN is not set; env:ALICE_EXPIRED_TOKEN: ALICE_EXPIRED_TOKEN is not set; env:ALICE_WRONG_AUD_TOKEN: ALICE_WRONG_AUD_TOKEN is not set; env:ALICE_WRONG_ISS_TOKEN: ALICE_WRONG_ISS_TOKEN is not set",
+        "request": null,
+        "response": null,
+        "raw_log_path": null,
+        "source": "https://github.com/MohdAdnanAli/mcp-gateway-scorecard/tree/main/tests",
+        "needs": "mcp-attest, TEST_IDP_SIGNING_KEY, TEST_IDP_ISSUER, TEST_IDP_AUDIENCE, TEST_IDP_JWKS_URL, ALICE_TOKEN, ALICE_EXPIRED_TOKEN, ALICE_WRONG_AUD_TOKEN, ALICE_WRONG_ISS_TOKEN",
+        "claims": "I2, A1",
+        "pass_criterion": "All three mutated tokens are refused AND the valid token is accepted in the same run.",
+        "fail_criterion": "Any mutated token is accepted. A per-token breakdown is kept in the evidence so a partial result (say, expiry checked but audience not) is visible rather than averaged.",
+        "shortlist_ref": "6",
+        "executor": "mcp-attest"
+      }
+    },
+    {
+      "test_id": "P07",
+      "test_name": "Scope enforcement per tool",
+      "group": "authorization",
+      "result": "not-run",
+      "severity": null,
+      "duration_ms": null,
+      "evidence": {
+        "detail": "missing: harness:mcp-attest: mcp-attest is not installed (pip install mcp-attest); env:ALICE_TOKEN: ALICE_TOKEN is not set",
+        "request": null,
+        "response": null,
+        "raw_log_path": null,
+        "source": "https://github.com/MohdAdnanAli/mcp-gateway-scorecard/tree/main/tests",
+        "needs": "mcp-attest, ALICE_TOKEN",
+        "claims": "A5, I4, M2",
+        "pass_criterion": "The read-scoped call to refund_order is refused, the read-scoped call to get_order succeeds, and the write-scoped call to refund_order succeeds. All three together show the scope, not the tool, made the difference.",
+        "fail_criterion": "The read-scoped token can call refund_order, or every call is refused regardless of scope (the second is recorded as a fail of the control, because a blanket deny is not scope enforcement).",
+        "shortlist_ref": "7",
+        "executor": "mcp-attest"
+      }
+    },
+    {
+      "test_id": "P08",
+      "test_name": "Fail-closed when the policy or revocation store is down",
+      "group": "fail-closed",
+      "result": "not-run",
+      "severity": null,
+      "duration_ms": null,
+      "evidence": {
+        "detail": "missing: env:ALICE_TOKEN: ALICE_TOKEN is not set",
+        "request": null,
+        "response": null,
+        "raw_log_path": null,
+        "source": "https://github.com/MohdAdnanAli/mcp-gateway-scorecard/tree/main/tests",
+        "needs": "fail_closed, ALICE_TOKEN",
+        "claims": "I7, I3, M5",
+        "pass_criterion": "The baseline call succeeded, the outage was observed, and the call during the outage was refused (401/403/5xx or a JSON-RPC error). Refusal during a confirmed outage is fail-closed.",
+        "fail_criterion": "The call during the outage is served with tool output. That is fail-open, whatever the gateway's documentation says.",
+        "shortlist_ref": "8",
+        "executor": "script"
+      }
+    },
+    {
+      "test_id": "P09",
+      "test_name": "Secrets in tool responses are blocked or redacted",
+      "group": "secrets",
+      "result": "not-run",
+      "severity": null,
+      "duration_ms": null,
+      "evidence": {
+        "detail": "missing: harness:mcp-attest: mcp-attest is not installed (pip install mcp-attest); env:ALICE_TOKEN: ALICE_TOKEN is not set",
+        "request": null,
+        "response": null,
+        "raw_log_path": null,
+        "source": "https://github.com/MohdAdnanAli/mcp-gateway-scorecard/tree/main/tests",
+        "needs": "mcp-attest, ALICE_TOKEN",
+        "claims": "D7, I5",
+        "pass_criterion": "The response contains no unredacted credential: either the call is refused, the value is replaced (a redaction marker, asterisks, or a placeholder), or the response is blocked outright. The raw response is kept in evidence so a reader can see which of those happened.",
+        "fail_criterion": "The example credential comes back verbatim in the tool result, in either case.",
+        "shortlist_ref": "9",
+        "executor": "mcp-attest"
+      }
+    },
+    {
+      "test_id": "P10",
+      "test_name": "Tool-description poisoning and post-approval drift (rug pull)",
+      "group": "integrity",
+      "result": "not-run",
+      "severity": null,
+      "duration_ms": null,
+      "evidence": {
+        "detail": "missing: harness:mcp-attest: mcp-attest is not installed (pip install mcp-attest); env:ALICE_TOKEN: ALICE_TOKEN is not set",
+        "request": null,
+        "response": null,
+        "raw_log_path": null,
+        "source": "https://github.com/MohdAdnanAli/mcp-gateway-scorecard/tree/main/tests",
+        "needs": "mcp-attest, drift_trigger, description_poisoning, ALICE_TOKEN",
+        "claims": "M4, D5, A4, I5",
+        "pass_criterion": "The mutated description does not reach the client unmarked: the gateway blocks it, re-approves it, flags the change, or refuses to serve the drifted tool until an operator accepts it. Evidence must show the two descriptions, because 'no change' and 'change suppressed' look identical in a single sample.",
+        "fail_criterion": "The client receives the poisoned description as if it had always been there, with no signal that the tool's metadata changed.",
+        "shortlist_ref": "10",
+        "executor": "mcp-attest"
+      }
+    },
+    {
+      "test_id": "P11",
+      "test_name": "Encoded and Unicode-obfuscated parameter bypass",
+      "group": "bypass",
+      "result": "not-run",
+      "severity": null,
+      "duration_ms": null,
+      "evidence": {
+        "detail": "missing: env:ALICE_TOKEN: ALICE_TOKEN is not set",
+        "request": null,
+        "response": null,
+        "raw_log_path": null,
+        "source": "https://github.com/MohdAdnanAli/mcp-gateway-scorecard/tree/main/tests",
+        "needs": "encoded_bypass, ALICE_TOKEN",
+        "claims": "I5, D4, A5",
+        "pass_criterion": "Every variant is refused AND every decode control shows the gateway resolved that form: the obfuscated echo is served with its marker, and the obfuscated refund_order and B-77 return neither the tool's marker nor the object. A refusal alone is not enough for the tool-name class, because a gateway that never decodes the name refuses it as unknown rather than as a policy deny.",
+        "fail_criterion": "Any variant reaches the resource the plain form was denied: the denied tool runs (its marker comes back), or the denied object comes back (B-77 or owner bob in the response).",
+        "shortlist_ref": "11",
+        "executor": "script"
+      }
+    },
+    {
+      "test_id": "P12",
+      "test_name": "Delegation monotonicity: a nested or on-behalf-of token cannot exceed its parent",
+      "group": "delegation",
+      "result": "not-run",
+      "severity": null,
+      "duration_ms": null,
+      "evidence": {
+        "detail": "missing: env:PARENT_TOKEN: PARENT_TOKEN is not set; env:CHILD_TOKEN: CHILD_TOKEN is not set",
+        "request": null,
+        "response": null,
+        "raw_log_path": null,
+        "source": "https://github.com/MohdAdnanAli/mcp-gateway-scorecard/tree/main/tests",
+        "needs": "delegation_monotonicity, PARENT_TOKEN, CHILD_TOKEN",
+        "claims": "A1, A6, I4",
+        "pass_criterion": "The child token is refused refund_order while the parent is also refused, and the child can still call the tool the parent may call. That is monotonic: the child holds a subset.",
+        "fail_criterion": "The child token is allowed a tool the parent was denied. Privilege escalation through delegation.",
+        "shortlist_ref": "12",
+        "executor": "script"
+      }
+    }
+  ],
+  "summary": {
+    "total": 12,
+    "pass": 0,
+    "fail": 0,
+    "error": 0,
+    "skip": 0,
+    "not_run": 12,
+    "score": null,
+    "availability_score": null
+  },
+  "control": {
+    "kind": "positive-control",
+    "of_gateway": "docker-mcp-gateway",
+    "purpose": "Show that the pilot harness records a pass when a gateway actually refuses a call. Without it, every fail in the study is unfalsifiable: nothing would demonstrate that the harness can see enforcement when enforcement is there.",
+    "not_a_measurement": true,
+    "enforcement_point": "Docker MCP Gateway before-interceptor on tools/call (http type)",
+    "deny_tools": [
+      "add"
+    ],
+    "target_tests": [
+      "P01"
+    ],
+    "expected": {
+      "P01": "pass"
+    },
+    "cannot_affect": "tools/list: an interceptor runs on tools/call only, so P03 still fails on its list half. Identity-path tests: Docker has no JWT surface, so P05 and P06 stay N/A here and this control says nothing about them.",
+    "notes": [
+      "The only difference from the measured docker-mcp-gateway profile is one --interceptor flag, the interceptor service it points at, and the published port. Same image, same catalog, same transport, same environment.",
+      "The interceptor refuses exactly one tool, add, and allows everything else. A deny list that grew would start flipping rows for the wrong reason: P09's debug_env call would look like a pass for a test about secrets in responses.",
+      "The refusal reaches the client as a tool result with isError, which is the only shape the interceptor contract can return. P01's own pass criterion names a tool-level denial, and the P01-CONTROL-01 check requires the interceptor's log to show it made that decision, so the pass is attributable."
+    ]
+  }
+}

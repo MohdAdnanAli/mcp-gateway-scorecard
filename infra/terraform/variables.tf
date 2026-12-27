@@ -77,6 +77,12 @@ variable "run_mode" {
   }
 }
 
+variable "run_args" {
+  description = "Arguments appended after the run_mode command, so one gateway or the positive control can be run instead of all of them. reproduce.sh already supplies --pilot for run_mode = pilot, so this is just the gateway id: \"docker-mcp-gateway-control\" or \"agentgateway\". Empty means every gateway."
+  type        = string
+  default     = ""
+}
+
 variable "run_timeout_minutes" {
   description = "Per-phase wall-clock cap. The runner's own readiness (180s) and harness (900s) timeouts are per gateway and per harness, so a wedged gateway can otherwise run for hours."
   type        = number

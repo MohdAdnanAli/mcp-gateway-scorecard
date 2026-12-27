@@ -4,112 +4,374 @@
   "title": "MCP Gateway Scorecard run record",
   "description": "One file per (gateway, harness, run). Every number on the scorecard is read from a file that validates against this schema.",
   "type": "object",
-  "required": ["schema_version", "run", "gateway", "harness", "host", "results", "summary"],
+  "required": [
+    "schema_version",
+    "run",
+    "gateway",
+    "harness",
+    "host",
+    "results",
+    "summary"
+  ],
   "additionalProperties": false,
   "properties": {
     "schema_version": {
-      "enum": ["1.0.0", "1.1.0"],
-      "description": "Schema the record was written against. 1.1.0 adds loaded_config; a 1.0.0 record validates against this schema with that block absent, and this field is how a reader tells which version produced the file."
+      "enum": [
+        "1.0.0",
+        "1.1.0",
+        "1.2.0"
+      ],
+      "description": "Schema the record was written against. 1.1.0 adds loaded_config; 1.2.0 adds the optional control block, which marks a record as a positive control rather than a measurement. Older records validate against this schema with those blocks absent, and this field is how a reader tells which version produced the file."
     },
     "run": {
       "type": "object",
-      "required": ["id", "started_at", "finished_at", "run_status"],
+      "required": [
+        "id",
+        "started_at",
+        "finished_at",
+        "run_status"
+      ],
       "additionalProperties": false,
       "properties": {
-        "id": {"type": "string", "description": "Stable id: <gateway>__<harness>__<UTC timestamp>."},
-        "started_at": {"type": "string", "format": "date-time"},
-        "finished_at": {"type": "string", "format": "date-time"},
+        "id": {
+          "type": "string",
+          "description": "Stable id: <gateway>__<harness>__<UTC timestamp>."
+        },
+        "started_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "finished_at": {
+          "type": "string",
+          "format": "date-time"
+        },
         "run_status": {
-          "enum": ["completed", "partial", "not-run", "failed"],
+          "enum": [
+            "completed",
+            "partial",
+            "not-run",
+            "failed"
+          ],
           "description": "completed = harness ran and every row was parsed; partial = harness ran but some rows could not be parsed; not-run = the harness never produced a result (adapter blocked, gateway down); failed = the runner itself errored."
         },
-        "command": {"type": ["string", "null"], "description": "Exact command executed, for reproduction."},
-        "notes": {"type": "array", "items": {"type": "string"}},
-        "blocked_reason": {"type": ["string", "null"]},
+        "command": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Exact command executed, for reproduction."
+        },
+        "notes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "blocked_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "boot_seconds": {
-          "type": ["number", "null"],
+          "type": [
+            "number",
+            "null"
+          ],
           "description": "Seconds from the compose call to the gateway answering, or to the readiness timeout. Null when the runner did not start the profile (--no-up) or compose up itself failed."
         },
         "readiness_timeout_seconds": {
-          "type": ["number", "null"],
+          "type": [
+            "number",
+            "null"
+          ],
           "description": "The readiness window this run gave the profile. Recorded with boot_seconds so a boot killed at the timeout can be told from a slow one."
         },
         "commit": {
-          "type": ["string", "null"],
+          "type": [
+            "string",
+            "null"
+          ],
           "description": "Git commit the record was produced from. Null when the tree is not a git checkout or git is unavailable."
         },
         "worktree_dirty": {
-          "type": ["boolean", "null"],
+          "type": [
+            "boolean",
+            "null"
+          ],
           "description": "True when the tree had uncommitted changes, so the commit id does not fully describe the code that ran. Null when it could not be determined."
         }
       }
     },
     "gateway": {
       "type": "object",
-      "required": ["id", "name", "version", "image", "image_digest", "endpoint"],
+      "required": [
+        "id",
+        "name",
+        "version",
+        "image",
+        "image_digest",
+        "endpoint"
+      ],
       "additionalProperties": false,
       "properties": {
-        "id": {"enum": ["docker-mcp-gateway", "contextforge", "microsoft", "agentgateway"]},
-        "name": {"type": "string"},
-        "version": {"type": ["string", "null"], "description": "Version string as observed (tag, health output or image label). Null when it could not be resolved."},
-        "image": {"type": "string"},
-        "image_digest": {"type": ["string", "null"], "description": "sha256 digest resolved from the local image, not from the tag. Null when unresolved."},
-        "endpoint": {"type": "string"},
-        "mcp_url": {"type": ["string", "null"]}
+        "id": {
+          "enum": [
+            "docker-mcp-gateway",
+            "contextforge",
+            "microsoft",
+            "agentgateway",
+            "docker-mcp-gateway-control"
+          ],
+          "description": "The measured gateways, plus the one positive-control entry. A record whose gateway id is the control id also carries a control block, is written under results/control/, and is never indexed or rendered as a result about the product."
+        },
+        "name": {
+          "type": "string"
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Version string as observed (tag, health output or image label). Null when it could not be resolved."
+        },
+        "image": {
+          "type": "string"
+        },
+        "image_digest": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "sha256 digest resolved from the local image, not from the tag. Null when unresolved."
+        },
+        "endpoint": {
+          "type": "string"
+        },
+        "mcp_url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
       }
     },
     "loaded_config": {
       "type": "object",
       "description": "What the gateway was actually running with, captured before the tests ran. Added in schema 1.1.0; absent from 1.0.0 records, which keep the policy the suite sent but not the configuration the gateway loaded, and so cannot tell a gateway that does not enforce a policy from one where the policy was never applied. captured = every declared source was read; partial = the container was read and at least one config file or endpoint was not; unavailable = the container itself could not be read, and reason says why. Nothing in here is ever a silent gap: every source that failed has its own reason.",
-      "required": ["status", "captured_at", "mode", "live_verified", "sources", "container", "config_files", "introspection", "notes"],
+      "required": [
+        "status",
+        "captured_at",
+        "mode",
+        "live_verified",
+        "sources",
+        "container",
+        "config_files",
+        "introspection",
+        "notes"
+      ],
       "additionalProperties": false,
       "properties": {
-        "status": {"enum": ["captured", "partial", "unavailable"]},
-        "reason": {"type": ["string", "null"], "description": "Why the block is not captured, in the words of the failure, one clause per source that failed. Null when status is captured."},
-        "captured_at": {"type": "string", "format": "date-time"},
-        "duration_ms": {"type": ["integer", "null"]},
-        "mode": {"enum": ["live", "fixture"], "description": "live = read from a running container. fixture = produced by the self-test from tests/fixtures/config-capture, and never a measurement of any gateway."},
-        "live_verified": {"type": "boolean", "description": "False while the capture code has never been exercised against a real gateway. False means: read this block as unproven, and treat the next live run as the test of the capture itself."},
+        "status": {
+          "enum": [
+            "captured",
+            "partial",
+            "unavailable"
+          ]
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Why the block is not captured, in the words of the failure, one clause per source that failed. Null when status is captured."
+        },
+        "captured_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "duration_ms": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "mode": {
+          "enum": [
+            "live",
+            "fixture"
+          ],
+          "description": "live = read from a running container. fixture = produced by the self-test from tests/fixtures/config-capture, and never a measurement of any gateway."
+        },
+        "live_verified": {
+          "type": "boolean",
+          "description": "False while the capture code has never been exercised against a real gateway. False means: read this block as unproven, and treat the next live run as the test of the capture itself."
+        },
         "sources": {
           "type": "array",
-          "items": {"enum": ["docker-inspect", "mounted-config-file", "introspection-endpoint"]},
+          "items": {
+            "enum": [
+              "docker-inspect",
+              "mounted-config-file",
+              "introspection-endpoint"
+            ]
+          },
           "description": "Which of the three sources actually produced something for this record."
         },
         "container": {
           "type": "object",
-          "required": ["status", "reason", "container_id", "name", "image", "image_id", "image_digest", "entrypoint", "cmd", "env", "env_scrubbed", "mounts"],
+          "required": [
+            "status",
+            "reason",
+            "container_id",
+            "name",
+            "image",
+            "image_id",
+            "image_digest",
+            "entrypoint",
+            "cmd",
+            "env",
+            "env_scrubbed",
+            "mounts"
+          ],
           "additionalProperties": false,
           "properties": {
-            "status": {"enum": ["captured", "unavailable"]},
-            "reason": {"type": ["string", "null"]},
-            "container_id": {"type": ["string", "null"]},
-            "name": {"type": ["string", "null"]},
-            "image": {"type": ["string", "null"], "description": "Config.Image: the reference the container was created from."},
-            "image_id": {"type": ["string", "null"]},
-            "image_digest": {"type": ["string", "null"], "description": "RepoDigest of the image the container is running, resolved from the image id rather than the tag, because the tag is what was asked for."},
-            "created": {"type": ["string", "null"]},
-            "entrypoint": {"type": "array", "items": {"type": "string"}},
-            "cmd": {"type": "array", "items": {"type": "string"}},
-            "workdir": {"type": ["string", "null"]},
-            "user": {"type": ["string", "null"]},
-            "env": {"type": "object", "description": "The container's environment with secret-looking values replaced by [scrubbed]. An empty secret-named variable is kept as an empty string: that auth is unset is a fact about the configuration."},
-            "env_scrubbed": {"type": "array", "items": {"type": "string"}, "description": "Keys whose value was replaced. A reader can see that a value existed and was withheld, without seeing it."},
+            "status": {
+              "enum": [
+                "captured",
+                "unavailable"
+              ]
+            },
+            "reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "container_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "image": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Config.Image: the reference the container was created from."
+            },
+            "image_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "image_digest": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "RepoDigest of the image the container is running, resolved from the image id rather than the tag, because the tag is what was asked for."
+            },
+            "created": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "entrypoint": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "cmd": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "workdir": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "user": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "env": {
+              "type": "object",
+              "description": "The container's environment with secret-looking values replaced by [scrubbed]. An empty secret-named variable is kept as an empty string: that auth is unset is a fact about the configuration."
+            },
+            "env_scrubbed": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Keys whose value was replaced. A reader can see that a value existed and was withheld, without seeing it."
+            },
             "mounts": {
               "type": "array",
               "items": {
                 "type": "object",
-                "required": ["type", "source", "destination", "read_only"],
+                "required": [
+                  "type",
+                  "source",
+                  "destination",
+                  "read_only"
+                ],
                 "additionalProperties": false,
                 "properties": {
-                  "type": {"type": ["string", "null"]},
-                  "source": {"type": ["string", "null"]},
-                  "destination": {"type": ["string", "null"]},
-                  "read_only": {"type": ["boolean", "null"]}
+                  "type": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "source": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "destination": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "read_only": {
+                    "type": [
+                      "boolean",
+                      "null"
+                    ]
+                  }
                 }
               }
             },
-            "published_ports": {"type": "array", "items": {"type": "string"}},
-            "network_ips": {"type": "array", "items": {"type": "string"}}
+            "published_ports": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "network_ips": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
           }
         },
         "config_files": {
@@ -117,32 +379,105 @@
           "description": "One entry per mount the capture considered as configuration, including the ones it declined to read and why. The file the process read, not the file in the repository.",
           "items": {
             "type": "object",
-            "required": ["destination", "source", "status", "reason", "truncated", "redactions"],
+            "required": [
+              "destination",
+              "source",
+              "status",
+              "reason",
+              "truncated",
+              "redactions"
+            ],
             "additionalProperties": false,
             "properties": {
-              "destination": {"type": ["string", "null"]},
-              "source": {"type": ["string", "null"]},
-              "route": {"type": ["string", "null"], "description": "host-bind = read the bind mount's source path on the host; docker-exec = cat inside the container."},
-              "status": {"enum": ["captured", "unavailable", "declined"], "description": "declined = deliberately not read as configuration (key material, the Docker socket, a named volume), with the reason given. A declined mount is a decision and does not make the block partial; an unavailable one is a failure."},
-              "reason": {"type": ["string", "null"], "description": "Present whenever status is not captured, including for a mount deliberately not read."},
-              "bytes": {"type": ["integer", "null"]},
-              "sha256": {"type": ["string", "null"]},
-              "truncated": {"type": "boolean"},
-              "content": {"type": ["string", "null"]},
+              "destination": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "source": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "route": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "host-bind = read the bind mount's source path on the host; docker-exec = cat inside the container."
+              },
+              "status": {
+                "enum": [
+                  "captured",
+                  "unavailable",
+                  "declined"
+                ],
+                "description": "declined = deliberately not read as configuration (key material, the Docker socket, a named volume), with the reason given. A declined mount is a decision and does not make the block partial; an unavailable one is a failure."
+              },
+              "reason": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Present whenever status is not captured, including for a mount deliberately not read."
+              },
+              "bytes": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "sha256": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "truncated": {
+                "type": "boolean"
+              },
+              "content": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "redactions": {
                 "type": "array",
                 "items": {
                   "type": "object",
-                  "required": ["what"],
+                  "required": [
+                    "what"
+                  ],
                   "additionalProperties": false,
                   "properties": {
-                    "line": {"type": ["integer", "null"]},
-                    "key": {"type": ["string", "null"]},
-                    "what": {"type": "string"}
+                    "line": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "key": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "what": {
+                      "type": "string"
+                    }
                   }
                 }
               },
-              "raw_path": {"type": ["string", "null"], "description": "The scrubbed copy under results/raw/, when one was written."}
+              "raw_path": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The scrubbed copy under results/raw/, when one was written."
+              }
             }
           }
         },
@@ -151,114 +486,354 @@
           "description": "Every admin, status or introspection endpoint this gateway declares, probed, with the response stored. A gateway with no such endpoint gets one entry saying so rather than an empty list.",
           "items": {
             "type": "object",
-            "required": ["name", "path", "status", "reason", "attempts"],
+            "required": [
+              "name",
+              "path",
+              "status",
+              "reason",
+              "attempts"
+            ],
             "additionalProperties": false,
             "properties": {
-              "name": {"type": "string"},
-              "reports": {"type": ["string", "null"]},
-              "path": {"type": ["string", "null"]},
-              "port": {"type": ["integer", "null"]},
-              "auth": {"enum": ["none", "admin-token"]},
-              "url": {"type": ["string", "null"]},
-              "transport": {"type": ["string", "null"], "description": "host, container-ip, or docker-exec/<client>: which route answered. Recorded because a loopback-bound admin port answers on only one of them."},
-              "http_status": {"type": ["integer", "null"]},
-              "status": {"enum": ["captured", "unavailable", "not-probed"]},
-              "reason": {"type": ["string", "null"]},
-              "bytes": {"type": ["integer", "null"]},
-              "truncated": {"type": "boolean"},
-              "body": {"type": ["object", "array", "string", "null"], "description": "The response, scrubbed. JSON when it parsed as JSON, otherwise text."},
-              "body_format": {"type": ["string", "null"]},
+              "name": {
+                "type": "string"
+              },
+              "reports": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "port": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "auth": {
+                "enum": [
+                  "none",
+                  "admin-token"
+                ]
+              },
+              "url": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "transport": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "host, container-ip, or docker-exec/<client>: which route answered. Recorded because a loopback-bound admin port answers on only one of them."
+              },
+              "http_status": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "status": {
+                "enum": [
+                  "captured",
+                  "unavailable",
+                  "not-probed"
+                ]
+              },
+              "reason": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "bytes": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "truncated": {
+                "type": "boolean"
+              },
+              "body": {
+                "type": [
+                  "object",
+                  "array",
+                  "string",
+                  "null"
+                ],
+                "description": "The response, scrubbed. JSON when it parsed as JSON, otherwise text."
+              },
+              "body_format": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "redactions": {
                 "type": "array",
                 "items": {
                   "type": "object",
-                  "required": ["what"],
+                  "required": [
+                    "what"
+                  ],
                   "additionalProperties": false,
                   "properties": {
-                    "line": {"type": ["integer", "null"]},
-                    "key": {"type": ["string", "null"]},
-                    "what": {"type": "string"}
+                    "line": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "key": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "what": {
+                      "type": "string"
+                    }
                   }
                 }
               },
-              "raw_path": {"type": ["string", "null"]},
+              "raw_path": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "attempts": {
                 "type": "array",
                 "items": {
                   "type": "object",
-                  "required": ["transport", "url", "result"],
+                  "required": [
+                    "transport",
+                    "url",
+                    "result"
+                  ],
                   "additionalProperties": false,
                   "properties": {
-                    "transport": {"type": "string"},
-                    "url": {"type": "string"},
-                    "result": {"type": "string"}
+                    "transport": {
+                      "type": "string"
+                    },
+                    "url": {
+                      "type": "string"
+                    },
+                    "result": {
+                      "type": "string"
+                    }
                   }
                 }
               },
-              "source": {"type": ["string", "null"], "description": "Where the path came from: the upstream docs, or this repository's own code that already calls it."}
+              "source": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Where the path came from: the upstream docs, or this repository's own code that already calls it."
+              }
             }
           }
         },
-        "notes": {"type": "array", "items": {"type": "string"}}
+        "notes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
       }
     },
     "harness": {
       "type": "object",
-      "required": ["id", "name", "version", "adapter", "invocation_status"],
+      "required": [
+        "id",
+        "name",
+        "version",
+        "adapter",
+        "invocation_status"
+      ],
       "additionalProperties": false,
       "properties": {
-        "id": {"enum": ["mcpsec", "mcp-attest", "pilot"], "description": "pilot = the twelve-test suite in tests/, which runs nine tests through mcp-attest and two as standalone scripts. It is its own harness id because a row produced by a script must not be labelled as mcp-attest output."},
-        "name": {"type": "string"},
-        "version": {"type": ["string", "null"], "description": "Installed harness version, as reported by the tool. Null when it could not be resolved."},
-        "adapter": {"type": "string"},
+        "id": {
+          "enum": [
+            "mcpsec",
+            "mcp-attest",
+            "pilot",
+            "pilot-control"
+          ],
+          "description": "pilot = the twelve-test suite in tests/, which runs nine tests through mcp-attest and two as standalone scripts. It is its own harness id because a row produced by a script must not be labelled as mcp-attest output. pilot-control = the same suite run as a positive control against the added enforcement point; it keeps the same test ids, because the row a control flips has to be the row the study reports, and its records carry a control block and are excluded from the index."
+        },
+        "name": {
+          "type": "string"
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Installed harness version, as reported by the tool. Null when it could not be resolved."
+        },
+        "adapter": {
+          "type": "string"
+        },
         "invocation_status": {
-          "enum": ["confirmed", "documented-unverified", "stub"],
+          "enum": [
+            "confirmed",
+            "documented-unverified",
+            "stub"
+          ],
           "description": "confirmed = this adapter's invocation has been executed end to end at least once; documented-unverified = flags taken from upstream docs but never executed here; stub = invocation deliberately left as a TODO."
         },
-        "source": {"type": "string"}
+        "source": {
+          "type": "string"
+        }
       }
     },
     "host": {
       "type": "object",
-      "required": ["os", "arch", "python", "docker_version", "cpu_count", "host_id"],
+      "required": [
+        "os",
+        "arch",
+        "python",
+        "docker_version",
+        "cpu_count",
+        "host_id"
+      ],
       "additionalProperties": false,
       "properties": {
-        "os": {"type": "string"},
-        "arch": {"type": "string"},
-        "kernel": {"type": ["string", "null"]},
-        "python": {"type": "string"},
-        "docker_version": {"type": ["string", "null"]},
-        "compose_version": {"type": ["string", "null"]},
-        "cpu_count": {"type": "integer"},
-        "memory_mb": {"type": ["integer", "null"]},
-        "host_id": {"type": "string", "description": "sha256(hostname)[:12] so repeated runs on one machine can be grouped without publishing the hostname."}
+        "os": {
+          "type": "string"
+        },
+        "arch": {
+          "type": "string"
+        },
+        "kernel": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "python": {
+          "type": "string"
+        },
+        "docker_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "compose_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cpu_count": {
+          "type": "integer"
+        },
+        "memory_mb": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "host_id": {
+          "type": "string",
+          "description": "sha256(hostname)[:12] so repeated runs on one machine can be grouped without publishing the hostname."
+        }
       }
     },
     "results": {
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["test_id", "result"],
+        "required": [
+          "test_id",
+          "result"
+        ],
         "additionalProperties": false,
         "properties": {
-          "test_id": {"type": "string"},
-          "test_name": {"type": ["string", "null"]},
-          "group": {"type": ["string", "null"], "description": "MCPSEC property (P1..P10) or attack class (A1..A17), mcp-attest rule family (AT-AUTHZ, AT-OAUTH, ...), or for pilot rows the claim area: authorization, authentication, secrets, integrity, bypass, fail-closed, delegation."},
+          "test_id": {
+            "type": "string"
+          },
+          "test_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "group": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "MCPSEC property (P1..P10) or attack class (A1..A17), mcp-attest rule family (AT-AUTHZ, AT-OAUTH, ...), or for pilot rows the claim area: authorization, authentication, secrets, integrity, bypass, fail-closed, delegation."
+          },
           "result": {
-            "enum": ["pass", "fail", "error", "skip", "not-run"],
+            "enum": [
+              "pass",
+              "fail",
+              "error",
+              "skip",
+              "not-run"
+            ],
             "description": "not-run is only ever written for a test that did not execute. A test that did not run is not a test that passed."
           },
-          "severity": {"type": ["string", "null"]},
-          "duration_ms": {"type": ["integer", "null"]},
+          "severity": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "duration_ms": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "evidence": {
             "type": "object",
             "additionalProperties": true,
             "properties": {
-              "detail": {"type": ["string", "null"]},
-              "request": {"type": ["string", "null"]},
-              "response": {"type": ["string", "null"]},
-              "raw_log_path": {"type": ["string", "null"]},
-              "source": {"type": ["string", "null"]}
+              "detail": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "request": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "response": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "raw_log_path": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "source": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
             }
           }
         }
@@ -266,17 +841,113 @@
     },
     "summary": {
       "type": "object",
-      "required": ["total", "pass", "fail", "error", "skip", "not_run"],
+      "required": [
+        "total",
+        "pass",
+        "fail",
+        "error",
+        "skip",
+        "not_run"
+      ],
       "additionalProperties": false,
       "properties": {
-        "total": {"type": "integer"},
-        "pass": {"type": "integer"},
-        "fail": {"type": "integer"},
-        "error": {"type": "integer"},
-        "skip": {"type": "integer"},
-        "not_run": {"type": "integer"},
-        "score": {"type": ["number", "null"], "description": "pass / (pass + fail). Null when nothing executed. Never computed over not-run rows."},
-        "availability_score": {"type": ["number", "null"], "description": "MCPSEC's separate availability axis, when the harness reports it."}
+        "total": {
+          "type": "integer"
+        },
+        "pass": {
+          "type": "integer"
+        },
+        "fail": {
+          "type": "integer"
+        },
+        "error": {
+          "type": "integer"
+        },
+        "skip": {
+          "type": "integer"
+        },
+        "not_run": {
+          "type": "integer"
+        },
+        "score": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "pass / (pass + fail). Null when nothing executed. Never computed over not-run rows."
+        },
+        "availability_score": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "MCPSEC's separate availability axis, when the harness reports it."
+        }
+      }
+    },
+    "control": {
+      "type": "object",
+      "description": "Marks this record as a positive control rather than a measurement. Added in schema 1.2.0 and present only on records whose gateway is the control entry. It is here so that no reader, and no script, can mistake a control run for a result about the product: the block says what the control proves, which single test it is expected to flip, and what it cannot touch. A record carrying this block is written under results/control/ and is deliberately excluded from results/index.json and the page.",
+      "required": [
+        "kind",
+        "of_gateway",
+        "purpose",
+        "not_a_measurement",
+        "enforcement_point",
+        "deny_tools",
+        "target_tests"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "positive-control"
+          ],
+          "description": "positive-control = a run that is expected to produce a pass because an enforcement point was added, not a run that measures a gateway."
+        },
+        "of_gateway": {
+          "type": "string",
+          "description": "The measured gateway this control is the control for. The control profile is that gateway's profile plus one flag."
+        },
+        "purpose": {
+          "type": "string"
+        },
+        "not_a_measurement": {
+          "const": true,
+          "description": "Always true. A control record exists to prove the harness can see enforcement; it is not evidence about the gateway."
+        },
+        "enforcement_point": {
+          "type": "string",
+          "description": "Where the added enforcement sits, in the gateway's own vocabulary."
+        },
+        "deny_tools": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The exact tool names the added enforcement refuses, and nothing else."
+        },
+        "target_tests": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The tests expected to change result because of the added enforcement."
+        },
+        "expected": {
+          "type": "object",
+          "description": "test id -> the result the control predicts. A control that does not produce these has found a harness problem, which is the point of running it."
+        },
+        "cannot_affect": {
+          "type": "string",
+          "description": "What this enforcement point cannot change, so a reader does not read an unchanged row as a failed control."
+        },
+        "notes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
       }
     }
   }

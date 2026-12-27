@@ -78,6 +78,84 @@ services:
       # Optional shared secret for the localhost SSE endpoint.
       MCP_GATEWAY_AUTH_TOKEN: ${MCP_GATEWAY_AUTH_TOKEN:-}
 
+  # ------------------------------------------------ POSITIVE CONTROL --------
+  # Not a gateway under test. This profile is the docker-mcp-gateway profile above
+  # with one flag added (--interceptor), plus the service that flag points at. It
+  # exists so the study can show its harness records a pass when something really
+  # refuses a call; every fail elsewhere in the table rests on that.
+  #
+  # Run it with:  ./reproduce.sh --pilot docker-mcp-gateway-control
+  # Records go to results/control/ and never reach results/index.json or the page.
+  # See NOTES-positive-control.md.
+  control-interceptor:
+    <<: *gateway-common
+    profiles: ["docker-mcp-gateway-control"]
+    build: ./gateways/docker-mcp-gateway/control
+    image: mcp-gateway-scorecard/control-interceptor:0.1.0
+    # Published on loopback so the runner can read the decision log and the deny
+    # list the interceptor is actually running with. Nothing else talks to it.
+    ports: ["127.0.0.1:8899:8899"]
+    environment:
+      CONTROL_PORT: "8899"
+      # The tool P01 sends and the policy does not grant. Exactly one name: a deny
+      # list that grew would start flipping other tests' rows for the wrong reason.
+      CONTROL_DENY_TOOLS: "add"
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8899/health', timeout=3).status == 200 else 1)"]
+      interval: 5s
+      timeout: 5s
+      retries: 6
+      start_period: 3s
+
+  docker-mcp-gateway-control:
+    <<: *gateway-common
+    profiles: ["docker-mcp-gateway-control"]
+    image: ${DOCKER_MCP_GATEWAY_IMAGE:-docker/mcp-gateway:v0.44.3}
+    # 8812, not 8811: both profiles can be up at once, and a control run cannot be
+    # mistaken for a measurement by its endpoint either.
+    ports: ["8812:8811"]
+    command:
+      # Everything below is the measured profile's invocation, unchanged. The one
+      # addition is the last flag.
+      - --transport=streaming
+      - --port=8811
+      - --catalog=/root/.docker/mcp/catalogs/pilot-fixture.yaml
+      - --servers=${DOCKER_MCP_GATEWAY_SERVERS:-pilot-fixture}
+      - --watch=false
+      # The enforcement point. Format is when:type:path (pkg/interceptors/interceptors.go,
+      # Parse) - three colon-separated parts, the third of which keeps its own colons,
+      # so an http URL survives. before:http://host/path is NOT the same string: the
+      # gateway would read "http" as the type and "//host/path" as the path, and the
+      # call would fail inside the gateway instead of being decided. A before interceptor sees the tool call and may return a JSON body,
+      # which the gateway uses as the call's result instead of calling the tool; an
+      # empty body lets the call through. http rather than exec because an exec
+      # interceptor runs /bin/sh inside this image, which has no JSON toolchain
+      # (Docker's own interceptor example has to `apk add jq`), and the decision
+      # belongs in a file the self-test can exercise. See NOTES-positive-control.md.
+      - --interceptor=before:http:http://control-interceptor:8899/before
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - docker-mcp-config:/mcp
+      - ./gateways/docker-mcp-gateway/catalog.yaml:/root/.docker/mcp/catalogs/pilot-fixture.yaml:ro
+    environment:
+      HOME: "/root"
+      MCP_GATEWAY_AUTH_TOKEN: ${MCP_GATEWAY_AUTH_TOKEN:-}
+      # The http interceptor posts through http.ProxyTransport(), which honours
+      # HTTP_PROXY/HTTPS_PROXY when they are set in this container. If the host
+      # exports them, compose would pass them in and the interceptor call would be
+      # sent to a proxy that cannot resolve a Compose service name. NO_PROXY keeps
+      # that one hop direct. It changes nothing else about the call path.
+      NO_PROXY: "control-interceptor,localhost,127.0.0.1"
+      no_proxy: "control-interceptor,localhost,127.0.0.1"
+    # Startup ordering only: the interceptor has to be listening before the first
+    # tools/call, or that call fails inside the gateway instead of being decided.
+    # It cannot change what any row observes.
+    depends_on:
+      control-interceptor:
+        condition: service_healthy
+      mock-mcp:
+        condition: service_started
+
   # ------------------------------------------------------- IBM ContextForge ----
   # Refuses to start with placeholder or short secrets, so .env must carry real
   # ones. `reproduce.sh` generates them, and tops up an .env that predates a

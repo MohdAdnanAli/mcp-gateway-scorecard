@@ -91,6 +91,7 @@ def build(
     boot_seconds: float | None = None,
     readiness_timeout: float | None = None,
     loaded_config: dict | None = None,
+    control: dict | None = None,
 ) -> dict:
     gw = gateways.get(gateway_id)
     image = gateways.image_for(gateway_id)
@@ -122,7 +123,18 @@ def build(
     block = loaded_config if isinstance(loaded_config, dict) and loaded_config else \
         configcapture.na_block("no loaded-configuration capture was requested for this run")
     notes = list(notes) + [f"loaded configuration: {configcapture.one_line(block)}"]
-    return {
+    if control:
+        # The block and the first note line are two independent markings, on
+        # purpose: a reader who opens this file must not have to reach the notes to
+        # learn that it is a control, and a script that reads only run.notes must
+        # not miss it either.
+        notes.insert(0, (
+            "POSITIVE CONTROL - NOT A MEASUREMENT OF " + str(control.get("of_gateway", "")).upper()
+            + ". This run exists to show the harness can record a pass when something enforces. "
+            "It is that gateway's profile plus one enforcement point, it is written under "
+            "results/control/, and it is excluded from results/index.json and the page. "
+            "See NOTES-positive-control.md."))
+    record_body = {
         "schema_version": SCHEMA_VERSION,
         "run": {
             "id": run_id(gateway_id, harness_id, started_at),
@@ -164,6 +176,9 @@ def build(
         "results": rows,
         "summary": summarise(rows),
     }
+    if control:
+        record_body["control"] = control
+    return record_body
 
 
 def write(record: dict, results_dir: Path) -> Path:
@@ -185,6 +200,12 @@ def load_all(results_dir: Path, include_examples: bool = False) -> list[dict]:
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except json.JSONDecodeError:
+            continue
+        # A control record is never a measurement, so it never enters the index -
+        # even if one was copied into results/ by hand instead of being written to
+        # results/control/. The block is the discriminator, not the file name: a
+        # rename cannot turn a control into a result.
+        if isinstance(data, dict) and data.get("control"):
             continue
         # Every schema version this runner can still read, not only the one it
         # writes: bumping the version must not delete last week's records from the

@@ -139,6 +139,18 @@
     "docker-mcp-gateway": {
       "execution": "run",
       "note": "Docker exposes one shared gateway token (claim D2), so the policy file is enforced by the gateway config rather than per caller. If the pilot profile runs with --allow-unauthenticated, the authentication half is unauthenticated by design and the row records that in evidence."
+    },
+    "docker-mcp-gateway-control": {
+      "execution": "run",
+      "note": "The positive control. Same profile as docker-mcp-gateway plus a before-interceptor that refuses exactly this test's tool, add. P01 is expected to flip from fail to pass, and that is what makes every other fail in the study mean something. The extra check below is what makes the flip attributable: it requires the allowed call to be served, the denied call to return no tool output, and the interceptor's own decision log to show it refused that call. Without the third, a tool that ran and failed looks exactly like a denial.",
+      "extra_checks": [
+        {
+          "script": "tests/scripts/control_enforcement.py",
+          "test_id": "P01-CONTROL-01",
+          "args": [],
+          "note": "P01's pass criterion already requires a control call to a listed tool to succeed and the refusal to be attributable to policy. mcp-attest reads isError as a deny, and so does this check - but only when the enforcement point's log says it refused that exact call, which is the difference between a deny and a tool error. Per-gateway extra_checks exist for this: the control needs an observation no measured gateway needs, and P01 must keep meaning the same thing on the four gateways being measured."
+        }
+      ]
     }
   }
 }

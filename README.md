@@ -82,6 +82,7 @@ Specifically:
 | Per-gateway MCP paths | `/mcp` for agentgateway, ContextForge, Microsoft and (pinned) Docker's gateway, which upstream serves at `/sse` on its SSE transport; the transport pin and its reason are in `gateways/docker-mcp-gateway/README.md` and in every Docker record's `run.notes` | Confirm against each pinned version |
 | Microsoft MCP Gateway | Port corrected to 8000 (the port `Program.cs` binds). Kubernetes-native, so the Compose profile still cannot serve; the row now records the cluster exception instead of a port timeout | A kind cluster, or accept the row as `not-run` with that exception attached |
 | Pilot tests (12) | The suite runs on the cloud runner. Two rows came back `not-run` there and both were the harness: P08 on ContextForge because the runner never passed the per-gateway break command (and the definition demanded break/restore variables the runner did not have), and P10 on ContextForge and on Docker's gateway because the drift script could not tell a fixture that never changed from a gateway that kept its own copy. This tree closes both. **Not yet executed.** | A Docker host; `tests list` prints what each test still needs |
+| Positive control (`docker-mcp-gateway-control`) | Written and self-tested (33/33, `python3 -m runner control --selftest`); never run against Docker, so P01's flip is predicted, not observed. Records go to `results/control/` and are excluded from the index and the page | `./reproduce.sh --pilot docker-mcp-gateway-control` on a Docker host. See [`NOTES-positive-control.md`](NOTES-positive-control.md) |
 | Gateway JWT wiring | agentgateway's route-level `jwtAuth` and ContextForge's RS256 key pair are configured against the test IdP. Both checked locally: agentgateway with the pinned v1.8.1 release binary (401 without a token, 200 with a valid one, 401 for each negative variant), ContextForge's decode call reproduced with PyJWT against the generated public key. Neither has been run as a container. | `docker compose --profile agentgateway up -d` and `--profile contextforge up -d` on a Docker host |
 | Test IdP (`tests/idp`) | RS256 mint and JWKS, standard library only. The tokens were verified with PyJWT 2.3.0 against the published JWKS, and each negative variant fails for its intended reason. The compose service itself has not been started. | `docker compose build test-idp` on a Docker host |
 | P08 fail-closed script | Armed for ContextForge against the Postgres service that gateway now keeps its registry and revocation rows in; every verdict path exercised against a stub gateway and the fixture, never against the real gateway. The commands, the outage check and the reasoning are in the definition and in `tests/README.md` | `docker compose --profile contextforge up -d` and a run |
@@ -116,7 +117,7 @@ reproduce.sh                     the one command (--pilot runs the test suite)
 requirements.txt                 mcp-attest pin (the runner itself needs nothing)
 DISCLOSURE.md                    findings policy and conflict-of-interest statement
 runner/
-  cli.py                         run | list | index | validate | scorecard | tests
+  cli.py                         run | list | index | validate | scorecard | tests | config | control
   gateways.py                    registry: image, port, MCP path, probe
   adapters/mcpsec.py             MCPSEC adapter (documented-unverified)
   adapters/mcp_attest.py         mcp-attest adapter (documented-unverified)
@@ -124,13 +125,16 @@ runner/
   record.py                      record building, writing, indexing
   schema.py                      small JSON Schema subset validator
   scorecard_build.py             inlines results into one HTML file
+  control.py                     the positive control: what it is, and its 33-check self-test
 schema/results.schema.json       the record contract
 tests/                           the twelve pilot tests: definitions, schema, scripts
 tests/idp/                       test identity provider: RS256 mint, JWKS, negative variants
 results/                         empty except one not-run example row
+results/control/                 positive-control records: never indexed, never on the page
 scorecard/index.html             standalone page (fetches results/index.json)
 scorecard/ScorecardMatrix.tsx    drop-in component for Next.js
 gateways/                        per-gateway notes, configs, version pins
+gateways/docker-mcp-gateway/control/  the positive control's before-interceptor (not a gateway)
 infra/terraform/                 throwaway AWS runner: instance, bucket, cloud-init, destroy
 docs/AWS-RUNNER.md               cost table, commands, idle-billing risks
 docs/MICROSOFT-K3S.md            why the Kubernetes-native gateway records not-run

@@ -56,6 +56,7 @@ REPO_TARBALL_KEY="${repo_tarball_key}"
 REPO_URL="${repo_url}"
 REPO_REF="${repo_ref}"
 RUN_MODE="${run_mode}"
+RUN_ARGS="${run_args}"
 PHASE_TIMEOUT_MIN="${run_timeout_minutes}"
 TTL_MIN="${ttl_minutes}"
 ALLOW_UNVERIFIED="${allow_unverified}"
@@ -739,16 +740,18 @@ if [ "$RUN_MODE" = "pilot" ] || [ "$RUN_MODE" = "both" ]; then
     echo "=== phase 1/2 exit: $HARNESS_RC"
   fi
   phase pilot
-  echo "=== phase: pilot tests"
-  timeout "$PHASE_TIMEOUT_MIN"m ./reproduce.sh --pilot
+  echo "=== phase: pilot tests${RUN_ARGS:+ (args: $RUN_ARGS)}"
+  # shellcheck disable=SC2086
+  timeout "$PHASE_TIMEOUT_MIN"m ./reproduce.sh --pilot $RUN_ARGS
   PILOT_RC=$?
   echo "=== pilot exit: $PILOT_RC"
 fi
 
 if [ "$RUN_MODE" = "harnesses" ]; then
   phase harnesses
-  echo "=== phase: harnesses"
-  timeout "$PHASE_TIMEOUT_MIN"m ./reproduce.sh
+  echo "=== phase: harnesses${RUN_ARGS:+ (args: $RUN_ARGS)}"
+  # shellcheck disable=SC2086
+  timeout "$PHASE_TIMEOUT_MIN"m ./reproduce.sh $RUN_ARGS
   HARNESS_RC=$?
   echo "=== harness exit: $HARNESS_RC"
 fi

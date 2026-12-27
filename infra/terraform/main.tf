@@ -346,6 +346,7 @@ resource "aws_instance" "runner" {
     repo_url                = var.repo_url
     repo_ref                = var.repo_ref
     run_mode                = var.run_mode
+    run_args                = var.run_args
     run_timeout_minutes     = var.run_timeout_minutes
     ttl_minutes             = var.ttl_minutes
     allow_unverified        = var.allow_unverified_adapters ? "1" : "0"

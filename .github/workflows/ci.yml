@@ -58,6 +58,12 @@ jobs:
       - name: Loaded-configuration capture against its fixtures
         run: python -m runner config --selftest
 
+      # The positive control's Docker-free parts: the interceptor, its decision log,
+      # the flag string, the record, and the check script run against the fixture
+      # with and without an enforcement point. No Docker, no gateway.
+      - name: Positive control against its own fixtures
+        run: python -m runner control --selftest
+
       # The dry run: build the page from the records on disk. This is the whole
       # pipeline minus Docker, and it fails if a record cannot be read.
       - name: Build the page from existing records

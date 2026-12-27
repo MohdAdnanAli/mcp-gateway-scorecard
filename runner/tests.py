@@ -47,6 +47,12 @@ DEFINITION_SCHEMA = TESTS_DIR / "schema" / "test-definition.schema.json"
 
 PILOT_HARNESS_ID = "pilot"
 PILOT_HARNESS_NAME = "Pilot test suite (12 tests)"
+# A control run is the same suite with a different harness id, so the record file
+# name, the record body and every line the runner prints say what it is. Rows keep
+# their test ids: the control is evidence about the harness, and the row it flips
+# has to be the row P01.
+CONTROL_HARNESS_ID = "pilot-control"
+CONTROL_HARNESS_NAME = "Pilot test suite (12 tests) - POSITIVE CONTROL, not a measurement"
 PILOT_SOURCE = "https://github.com/MohdAdnanAli/mcp-gateway-scorecard/tree/main/tests"
 # Flips to "confirmed" the first time the suite is executed end to end against a
 # real gateway. Until then every record says so.
@@ -160,6 +166,21 @@ def gateway_spec(defn: dict, gateway_id: str) -> dict:
 def requirements(defn: dict, gateway_id: str) -> list[str]:
     spec = gateway_spec(defn, gateway_id)
     return list(defn.get("requires") or []) + list(spec.get("requires") or [])
+
+
+def extra_checks(defn: dict, gateway_id: str) -> list[dict]:
+    """Checks the definition declares, then the ones this gateway adds.
+
+    Per-gateway extras exist for the positive control: it has to make an
+    observation no measured gateway needs (was this refusal made by the added
+    enforcement point, and did the allowed call still work?), and that observation
+    must not change what P01 means for the four gateways being measured. Same
+    merge order as script_args and drift_args: the definition first, the gateway's
+    own after it.
+    """
+    spec = defn.get("executor_spec") or {}
+    return list(spec.get("extra_checks") or []) + \
+        list(gateway_spec(defn, gateway_id).get("extra_checks") or [])
 
 
 # ------------------------------------------------------------- capabilities --
@@ -714,7 +735,7 @@ def _run_attest(defn: dict, gateway_id: str, mcp_url: str, raw_dir: Path, timeou
     # Checks the definition declares on top of the harness's own rules. They run
     # after the judged pass, against the same served manifest, so a harness rule
     # that misses something is visible in the same row as the check that caught it.
-    for check in spec.get("extra_checks") or []:
+    for check in extra_checks(defn, gateway_id):
         matched.append(_run_extra_check(check, mcp_url, raw_dir, timeout, findings))
 
     verdict, why = _verdict_from(matched)
@@ -899,6 +920,15 @@ def with_tool_prefix(defn: dict, prefix: str) -> dict:
         for check in out.get(key) or []:
             if check.get("script"):
                 check["args"] = _flag(check.get("args"))
+    # Per-gateway extras too: they belong to one gateway, but a gateway with a tool
+    # prefix is exactly the case where an unprefixed name in a check silently
+    # measures our naming instead of the gateway.
+    for spec_ in (out.get("per_gateway") or {}).values():
+        if not isinstance(spec_, dict):
+            continue
+        for check in spec_.get("extra_checks") or []:
+            if isinstance(check, dict) and check.get("script"):
+                check["args"] = _flag(check.get("args"))
     if out.get("executor") == "script":
         spec = out.setdefault("executor_spec", {})
         for key in ("args", "script_args"):
@@ -1003,8 +1033,12 @@ def run_gateway(gateway_id: str, *, endpoint: str, results_dir: Path, ready: boo
     if tool_prefix:
         definitions = [with_tool_prefix(d, tool_prefix) for d in definitions]
 
+    # A control entry is the measured profile plus an enforcement point, so its
+    # records get their own harness id: the file name, the record and the printed
+    # summary all say control, and no reader has to reach the notes to find out.
+    control = gateways.control_block(gateway_id)
     started = record.utc_now()
-    rid = record.run_id(gateway_id, PILOT_HARNESS_ID, started)
+    rid = record.run_id(gateway_id, CONTROL_HARNESS_ID if control else PILOT_HARNESS_ID, started)
     raw_dir = results_dir / "raw" / rid
     mcp_url = gateways.mcp_url(gateway_id, endpoint)
 
@@ -1028,6 +1062,18 @@ def run_gateway(gateway_id: str, *, endpoint: str, results_dir: Path, ready: boo
         "Definitions live in tests/definitions/. Credentials are read from the environment and are "
         "never written under results/; the policy copy kept there retains ${VAR} placeholders.",
     ]
+    if control:
+        expected = ", ".join(f"{k} -> {v}" for k, v in (control.get("expected") or {}).items())
+        notes.insert(0, (
+            "POSITIVE CONTROL: the added enforcement point is "
+            f"{control.get('enforcement_point')}, refusing exactly "
+            f"{', '.join(control.get('deny_tools') or [])} and allowing everything else. "
+            f"Predicted: {expected or 'no test changes'}. If the predicted rows do not change, the "
+            "harness is what is broken, not the gateway - that is what this run is for."))
+        if control.get("cannot_affect"):
+            notes.append("Control, what it cannot change: " + str(control["cannot_affect"]))
+        for line in control.get("notes") or []:
+            notes.append("Control: " + str(line))
     transport_note = gateways.get(gateway_id).get("transport_note")
     if transport_note:
         notes.append(transport_note)
@@ -1080,8 +1126,8 @@ def run_gateway(gateway_id: str, *, endpoint: str, results_dir: Path, ready: boo
 
     rec = record.build(
         gateway_id=gateway_id,
-        harness_id=PILOT_HARNESS_ID,
-        harness_name=PILOT_HARNESS_NAME,
+        harness_id=CONTROL_HARNESS_ID if control else PILOT_HARNESS_ID,
+        harness_name=CONTROL_HARNESS_NAME if control else PILOT_HARNESS_NAME,
         adapter="runner.tests",
         invocation_status=PILOT_INVOCATION_STATUS,
         harness_version=attest_version if attest_rows == len(definitions) else None,
@@ -1098,6 +1144,7 @@ def run_gateway(gateway_id: str, *, endpoint: str, results_dir: Path, ready: boo
         boot_seconds=boot_seconds,
         readiness_timeout=readiness_timeout,
         loaded_config=loaded_config,
+        control=control,
     )
     if attest_version and attest_rows != len(definitions):
         rec["run"]["notes"].append(
