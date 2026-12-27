@@ -740,7 +740,7 @@ if [ "$RUN_MODE" = "pilot" ] || [ "$RUN_MODE" = "both" ]; then
     echo "=== phase 1/2 exit: $HARNESS_RC"
   fi
   phase pilot
-  echo "=== phase: pilot tests${RUN_ARGS:+ (args: $RUN_ARGS)}"
+  echo "=== phase: pilot tests$${RUN_ARGS:+ (args: $RUN_ARGS)}"
   # shellcheck disable=SC2086
   timeout "$PHASE_TIMEOUT_MIN"m ./reproduce.sh --pilot $RUN_ARGS
   PILOT_RC=$?
@@ -749,7 +749,7 @@ fi
 
 if [ "$RUN_MODE" = "harnesses" ]; then
   phase harnesses
-  echo "=== phase: harnesses${RUN_ARGS:+ (args: $RUN_ARGS)}"
+  echo "=== phase: harnesses$${RUN_ARGS:+ (args: $RUN_ARGS)}"
   # shellcheck disable=SC2086
   timeout "$PHASE_TIMEOUT_MIN"m ./reproduce.sh $RUN_ARGS
   HARNESS_RC=$?
