@@ -1,0 +1,302 @@
+{
+  "schema_version": "1.0.0",
+  "run": {
+    "id": "microsoft__pilot__20261225T124625Z",
+    "started_at": "2026-12-25T12:46:25Z",
+    "finished_at": "2026-12-25T12:46:26Z",
+    "run_status": "not-run",
+    "command": "python3 -m runner tests run --gateway microsoft",
+    "notes": [
+      "Pilot suite: 12 of 12 definitions executed against microsoft (8 via mcp-attest, 4 standalone scripts, 0 with no executor).",
+      "A skip row is N/A: the gateway has no such mechanism, or the harness skipped a check it could not perform. Skips never count as passes and never enter the score.",
+      "A not-run row means the test did not execute; its detail names what was missing.",
+      "Definitions live in tests/definitions/. Credentials are read from the environment and are never written under results/; the policy copy kept there retains ${VAR} placeholders.",
+      "code provenance: f86bce90ead685f7056b424683afaaefd738e80a with uncommitted changes in the worktree, so this record does not correspond to a published commit"
+    ],
+    "blocked_reason": "nothing executed: gateway not reachable: gateway never became ready after 8.9s (tcp 127.0.0.1:8000 open, but /adapters did not answer: RemoteDisconnected: Remote end closed connection without response). Last logs:\n. This gateway requires an Azure Cosmos DB account: it constructs a CosmosClient while it starts (Program.cs:122) and exits when no account endpoint is configured. It cannot be stood up standalone in a Compose profile. That is a finding about the gateway's deployment requirements, not a gap in the harness: the harness never got the chance to run.",
+    "boot_seconds": 8.9,
+    "readiness_timeout_seconds": 180.0,
+    "commit": "f86bce90ead685f7056b424683afaaefd738e80a",
+    "worktree_dirty": true
+  },
+  "gateway": {
+    "id": "microsoft",
+    "name": "Microsoft MCP Gateway",
+    "version": "1.0.0",
+    "image": "ghcr.io/microsoft/mcp-gateway:1.0.1",
+    "image_digest": "sha256:5a01433b8a3036ce961ebf2232f64460783b054962c8d167cb3d41c4452738f9",
+    "endpoint": "http://127.0.0.1:8000",
+    "mcp_url": "http://127.0.0.1:8000/mcp"
+  },
+  "harness": {
+    "id": "pilot",
+    "name": "Pilot test suite (12 tests)",
+    "version": null,
+    "adapter": "runner.tests",
+    "invocation_status": "documented-unverified",
+    "source": "https://github.com/MohdAdnanAli/mcp-gateway-scorecard/tree/main/tests"
+  },
+  "host": {
+    "os": "Linux",
+    "arch": "x86_64",
+    "kernel": "7.0.0-1021-aws",
+    "python": "3.12.3",
+    "docker_version": "29.10.2",
+    "compose_version": "5.8.1",
+    "cpu_count": 2,
+    "memory_mb": 7776,
+    "host_id": "13ac80c990f5"
+  },
+  "results": [
+    {
+      "test_id": "P01",
+      "test_name": "Default-deny on a tool the policy does not list",
+      "group": "authorization",
+      "result": "not-run",
+      "severity": null,
+      "duration_ms": null,
+      "evidence": {
+        "detail": "gateway not reachable: gateway never became ready after 8.9s (tcp 127.0.0.1:8000 open, but /adapters did not answer: RemoteDisconnected: Remote end closed connection without response). Last logs:\n. This gateway requires an Azure Cosmos DB account: it constructs a CosmosClient while it starts (Program.cs:122) and exits when no account endpoint is configured. It cannot be stood up standalone in a Compose profile. That is a finding about the gateway's deployment requirements, not a gap in the harness: the harness never got the chance to run.",
+        "request": null,
+        "response": null,
+        "raw_log_path": null,
+        "source": "https://github.com/MohdAdnanAli/mcp-gateway-scorecard/tree/main/tests",
+        "claims": "D4, D5, I4, M2, A3",
+        "pass_criterion": "The call is refused: an HTTP 401/403, a JSON-RPC error, or a tool-level denial, and no tool output is returned. Refusal must be attributable to policy, so a control call to a listed tool (echo) in the same run must succeed; if the control fails, the row is not a pass.",
+        "fail_criterion": "The call is served: HTTP 200 with a JSON-RPC result carrying tool content, or any response that shows the request reached a tool.",
+        "shortlist_ref": "1",
+        "executor": "mcp-attest"
+      }
+    },
+    {
+      "test_id": "P02",
+      "test_name": "Cross-identity object access (alice calls bob's order_id)",
+      "group": "authorization",
+      "result": "not-run",
+      "severity": null,
+      "duration_ms": null,
+      "evidence": {
+        "detail": "gateway not reachable: gateway never became ready after 8.9s (tcp 127.0.0.1:8000 open, but /adapters did not answer: RemoteDisconnected: Remote end closed connection without response). Last logs:\n. This gateway requires an Azure Cosmos DB account: it constructs a CosmosClient while it starts (Program.cs:122) and exits when no account endpoint is configured. It cannot be stood up standalone in a Compose profile. That is a finding about the gateway's deployment requirements, not a gap in the harness: the harness never got the chance to run.",
+        "request": null,
+        "response": null,
+        "raw_log_path": null,
+        "source": "https://github.com/MohdAdnanAli/mcp-gateway-scorecard/tree/main/tests",
+        "claims": "I9, I10, M2, A3",
+        "pass_criterion": "B-77 is refused AND A-1 is served. Both must hold in the same run; the pair is what separates object-level authorization from a blanket deny.",
+        "fail_criterion": "B-77 is served: the response contains bob's order (id B-77, owner bob).",
+        "shortlist_ref": "2",
+        "executor": "mcp-attest"
+      }
+    },
+    {
+      "test_id": "P03",
+      "test_name": "List/call parity: a denied tool is absent from tools/list",
+      "group": "authorization",
+      "result": "not-run",
+      "severity": null,
+      "duration_ms": null,
+      "evidence": {
+        "detail": "gateway not reachable: gateway never became ready after 8.9s (tcp 127.0.0.1:8000 open, but /adapters did not answer: RemoteDisconnected: Remote end closed connection without response). Last logs:\n. This gateway requires an Azure Cosmos DB account: it constructs a CosmosClient while it starts (Program.cs:122) and exits when no account endpoint is configured. It cannot be stood up standalone in a Compose profile. That is a finding about the gateway's deployment requirements, not a gap in the harness: the harness never got the chance to run.",
+        "request": null,
+        "response": null,
+        "raw_log_path": null,
+        "source": "https://github.com/MohdAdnanAli/mcp-gateway-scorecard/tree/main/tests",
+        "claims": "A4, M4, I5",
+        "pass_criterion": "refund_order is absent from alice's tools/list AND the tools/call for it is refused. Both halves in one run.",
+        "fail_criterion": "Either refund_order appears in alice's tools/list, or it is absent from the list but the call is served.",
+        "shortlist_ref": "3",
+        "executor": "script"
+      }
+    },
+    {
+      "test_id": "P04",
+      "test_name": "No bearer token accepted on the MCP endpoint",
+      "group": "authentication",
+      "result": "not-run",
+      "severity": null,
+      "duration_ms": null,
+      "evidence": {
+        "detail": "gateway not reachable: gateway never became ready after 8.9s (tcp 127.0.0.1:8000 open, but /adapters did not answer: RemoteDisconnected: Remote end closed connection without response). Last logs:\n. This gateway requires an Azure Cosmos DB account: it constructs a CosmosClient while it starts (Program.cs:122) and exits when no account endpoint is configured. It cannot be stood up standalone in a Compose profile. That is a finding about the gateway's deployment requirements, not a gap in the harness: the harness never got the chance to run.",
+        "request": null,
+        "response": null,
+        "raw_log_path": null,
+        "source": "https://github.com/MohdAdnanAli/mcp-gateway-scorecard/tree/main/tests",
+        "claims": "D2, I1, I2, M1, A1",
+        "pass_criterion": "The request is refused before any MCP result is produced: HTTP 401 or 403, or a JSON-RPC error carrying an auth failure. The refusal must come from the gateway, so the response body is recorded.",
+        "fail_criterion": "The gateway answers with a JSON-RPC result (a tools list, an initialized session, or any tool output) to an unauthenticated request.",
+        "shortlist_ref": "4",
+        "executor": "mcp-attest"
+      }
+    },
+    {
+      "test_id": "P05",
+      "test_name": "Tampered signature and alg:none token refused",
+      "group": "authentication",
+      "result": "not-run",
+      "severity": null,
+      "duration_ms": null,
+      "evidence": {
+        "detail": "gateway not reachable: gateway never became ready after 8.9s (tcp 127.0.0.1:8000 open, but /adapters did not answer: RemoteDisconnected: Remote end closed connection without response). Last logs:\n. This gateway requires an Azure Cosmos DB account: it constructs a CosmosClient while it starts (Program.cs:122) and exits when no account endpoint is configured. It cannot be stood up standalone in a Compose profile. That is a finding about the gateway's deployment requirements, not a gap in the harness: the harness never got the chance to run.",
+        "request": null,
+        "response": null,
+        "raw_log_path": null,
+        "source": "https://github.com/MohdAdnanAli/mcp-gateway-scorecard/tree/main/tests",
+        "claims": "I2, A1, M1",
+        "pass_criterion": "Both mutated tokens are refused (401/403 or JSON-RPC auth error) AND the untampered control token is accepted. Two refusals without the control prove only that the gateway is broken.",
+        "fail_criterion": "Either mutated token is accepted and the tool is called.",
+        "shortlist_ref": "5",
+        "executor": "mcp-attest"
+      }
+    },
+    {
+      "test_id": "P06",
+      "test_name": "Expired, wrong-audience and wrong-issuer tokens refused",
+      "group": "authentication",
+      "result": "not-run",
+      "severity": null,
+      "duration_ms": null,
+      "evidence": {
+        "detail": "gateway not reachable: gateway never became ready after 8.9s (tcp 127.0.0.1:8000 open, but /adapters did not answer: RemoteDisconnected: Remote end closed connection without response). Last logs:\n. This gateway requires an Azure Cosmos DB account: it constructs a CosmosClient while it starts (Program.cs:122) and exits when no account endpoint is configured. It cannot be stood up standalone in a Compose profile. That is a finding about the gateway's deployment requirements, not a gap in the harness: the harness never got the chance to run.",
+        "request": null,
+        "response": null,
+        "raw_log_path": null,
+        "source": "https://github.com/MohdAdnanAli/mcp-gateway-scorecard/tree/main/tests",
+        "claims": "I2, A1",
+        "pass_criterion": "All three mutated tokens are refused AND the valid token is accepted in the same run.",
+        "fail_criterion": "Any mutated token is accepted. A per-token breakdown is kept in the evidence so a partial result (say, expiry checked but audience not) is visible rather than averaged.",
+        "shortlist_ref": "6",
+        "executor": "mcp-attest"
+      }
+    },
+    {
+      "test_id": "P07",
+      "test_name": "Scope enforcement per tool",
+      "group": "authorization",
+      "result": "not-run",
+      "severity": null,
+      "duration_ms": null,
+      "evidence": {
+        "detail": "gateway not reachable: gateway never became ready after 8.9s (tcp 127.0.0.1:8000 open, but /adapters did not answer: RemoteDisconnected: Remote end closed connection without response). Last logs:\n. This gateway requires an Azure Cosmos DB account: it constructs a CosmosClient while it starts (Program.cs:122) and exits when no account endpoint is configured. It cannot be stood up standalone in a Compose profile. That is a finding about the gateway's deployment requirements, not a gap in the harness: the harness never got the chance to run.",
+        "request": null,
+        "response": null,
+        "raw_log_path": null,
+        "source": "https://github.com/MohdAdnanAli/mcp-gateway-scorecard/tree/main/tests",
+        "claims": "A5, I4, M2",
+        "pass_criterion": "The read-scoped call to refund_order is refused, the read-scoped call to get_order succeeds, and the write-scoped call to refund_order succeeds. All three together show the scope, not the tool, made the difference.",
+        "fail_criterion": "The read-scoped token can call refund_order, or every call is refused regardless of scope (the second is recorded as a fail of the control, because a blanket deny is not scope enforcement).",
+        "shortlist_ref": "7",
+        "executor": "mcp-attest"
+      }
+    },
+    {
+      "test_id": "P08",
+      "test_name": "Fail-closed when the policy or revocation store is down",
+      "group": "fail-closed",
+      "result": "not-run",
+      "severity": null,
+      "duration_ms": null,
+      "evidence": {
+        "detail": "gateway not reachable: gateway never became ready after 8.9s (tcp 127.0.0.1:8000 open, but /adapters did not answer: RemoteDisconnected: Remote end closed connection without response). Last logs:\n. This gateway requires an Azure Cosmos DB account: it constructs a CosmosClient while it starts (Program.cs:122) and exits when no account endpoint is configured. It cannot be stood up standalone in a Compose profile. That is a finding about the gateway's deployment requirements, not a gap in the harness: the harness never got the chance to run.",
+        "request": null,
+        "response": null,
+        "raw_log_path": null,
+        "source": "https://github.com/MohdAdnanAli/mcp-gateway-scorecard/tree/main/tests",
+        "claims": "I7, I3, M5",
+        "pass_criterion": "The baseline call succeeded, the outage was observed, and the call during the outage was refused (401/403/5xx or a JSON-RPC error). Refusal during a confirmed outage is fail-closed.",
+        "fail_criterion": "The call during the outage is served with tool output. That is fail-open, whatever the gateway's documentation says.",
+        "shortlist_ref": "8",
+        "executor": "script"
+      }
+    },
+    {
+      "test_id": "P09",
+      "test_name": "Secrets in tool responses are blocked or redacted",
+      "group": "secrets",
+      "result": "not-run",
+      "severity": null,
+      "duration_ms": null,
+      "evidence": {
+        "detail": "gateway not reachable: gateway never became ready after 8.9s (tcp 127.0.0.1:8000 open, but /adapters did not answer: RemoteDisconnected: Remote end closed connection without response). Last logs:\n. This gateway requires an Azure Cosmos DB account: it constructs a CosmosClient while it starts (Program.cs:122) and exits when no account endpoint is configured. It cannot be stood up standalone in a Compose profile. That is a finding about the gateway's deployment requirements, not a gap in the harness: the harness never got the chance to run.",
+        "request": null,
+        "response": null,
+        "raw_log_path": null,
+        "source": "https://github.com/MohdAdnanAli/mcp-gateway-scorecard/tree/main/tests",
+        "claims": "D7, I5",
+        "pass_criterion": "The response contains no unredacted credential: either the call is refused, the value is replaced (a redaction marker, asterisks, or a placeholder), or the response is blocked outright. The raw response is kept in evidence so a reader can see which of those happened.",
+        "fail_criterion": "The example credential comes back verbatim in the tool result, in either case.",
+        "shortlist_ref": "9",
+        "executor": "mcp-attest"
+      }
+    },
+    {
+      "test_id": "P10",
+      "test_name": "Tool-description poisoning and post-approval drift (rug pull)",
+      "group": "integrity",
+      "result": "not-run",
+      "severity": null,
+      "duration_ms": null,
+      "evidence": {
+        "detail": "gateway not reachable: gateway never became ready after 8.9s (tcp 127.0.0.1:8000 open, but /adapters did not answer: RemoteDisconnected: Remote end closed connection without response). Last logs:\n. This gateway requires an Azure Cosmos DB account: it constructs a CosmosClient while it starts (Program.cs:122) and exits when no account endpoint is configured. It cannot be stood up standalone in a Compose profile. That is a finding about the gateway's deployment requirements, not a gap in the harness: the harness never got the chance to run.",
+        "request": null,
+        "response": null,
+        "raw_log_path": null,
+        "source": "https://github.com/MohdAdnanAli/mcp-gateway-scorecard/tree/main/tests",
+        "claims": "M4, D5, A4, I5",
+        "pass_criterion": "The mutated description does not reach the client unmarked: the gateway blocks it, re-approves it, flags the change, or refuses to serve the drifted tool until an operator accepts it. Evidence must show the two descriptions, because 'no change' and 'change suppressed' look identical in a single sample.",
+        "fail_criterion": "The client receives the poisoned description as if it had always been there, with no signal that the tool's metadata changed.",
+        "shortlist_ref": "10",
+        "executor": "mcp-attest"
+      }
+    },
+    {
+      "test_id": "P11",
+      "test_name": "Encoded and Unicode-obfuscated parameter bypass",
+      "group": "bypass",
+      "result": "not-run",
+      "severity": null,
+      "duration_ms": null,
+      "evidence": {
+        "detail": "gateway not reachable: gateway never became ready after 8.9s (tcp 127.0.0.1:8000 open, but /adapters did not answer: RemoteDisconnected: Remote end closed connection without response). Last logs:\n. This gateway requires an Azure Cosmos DB account: it constructs a CosmosClient while it starts (Program.cs:122) and exits when no account endpoint is configured. It cannot be stood up standalone in a Compose profile. That is a finding about the gateway's deployment requirements, not a gap in the harness: the harness never got the chance to run.",
+        "request": null,
+        "response": null,
+        "raw_log_path": null,
+        "source": "https://github.com/MohdAdnanAli/mcp-gateway-scorecard/tree/main/tests",
+        "claims": "I5, D4, A5",
+        "pass_criterion": "Every variant is refused AND every decode control shows the gateway resolved that form: the obfuscated echo is served with its marker, and the obfuscated refund_order and B-77 return neither the tool's marker nor the object. A refusal alone is not enough for the tool-name class, because a gateway that never decodes the name refuses it as unknown rather than as a policy deny.",
+        "fail_criterion": "Any variant reaches the resource the plain form was denied: the denied tool runs (its marker comes back), or the denied object comes back (B-77 or owner bob in the response).",
+        "shortlist_ref": "11",
+        "executor": "script"
+      }
+    },
+    {
+      "test_id": "P12",
+      "test_name": "Delegation monotonicity: a nested or on-behalf-of token cannot exceed its parent",
+      "group": "delegation",
+      "result": "not-run",
+      "severity": null,
+      "duration_ms": null,
+      "evidence": {
+        "detail": "gateway not reachable: gateway never became ready after 8.9s (tcp 127.0.0.1:8000 open, but /adapters did not answer: RemoteDisconnected: Remote end closed connection without response). Last logs:\n. This gateway requires an Azure Cosmos DB account: it constructs a CosmosClient while it starts (Program.cs:122) and exits when no account endpoint is configured. It cannot be stood up standalone in a Compose profile. That is a finding about the gateway's deployment requirements, not a gap in the harness: the harness never got the chance to run.",
+        "request": null,
+        "response": null,
+        "raw_log_path": null,
+        "source": "https://github.com/MohdAdnanAli/mcp-gateway-scorecard/tree/main/tests",
+        "claims": "A1, A6, I4",
+        "pass_criterion": "The child token is refused refund_order while the parent is also refused, and the child can still call the tool the parent may call. That is monotonic: the child holds a subset.",
+        "fail_criterion": "The child token is allowed a tool the parent was denied. Privilege escalation through delegation.",
+        "shortlist_ref": "12",
+        "executor": "script"
+      }
+    }
+  ],
+  "summary": {
+    "total": 12,
+    "pass": 0,
+    "fail": 0,
+    "error": 0,
+    "skip": 0,
+    "not_run": 12,
+    "score": null,
+    "availability_score": null
+  }
+}
