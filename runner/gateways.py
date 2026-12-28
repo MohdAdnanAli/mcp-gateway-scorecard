@@ -421,11 +421,17 @@ GATEWAYS: dict[str, dict] = {
             "and the pilot scripts speak one wire format. A control measured on a different "
             "transport would not be a control for that row."),
         "notes": (
-            "POSITIVE CONTROL. Not a fifth gateway and not a result about Docker MCP Gateway. "
-            "It exists so the harness has one known-enforced case: same image, same catalog, "
-            "same fixture, same tests, with a before-interceptor told to refuse one tool. Its "
-            "records are written under results/control/ and never enter results/index.json or "
-            "the page. See NOTES-positive-control.md."),
+            "POSITIVE CONTROL, AND CURRENTLY BLOCKED UPSTREAM. Not a fifth gateway and not a "
+            "result about Docker MCP Gateway. This was the first attempt at the control: the "
+            "measured profile plus a before-interceptor told to refuse one tool. It cannot "
+            "work on this transport. Docker MCP Gateway v0.44.3 fails every tools/call with "
+            "'marshalling request: json: unsupported type: func(mcp.CloseSSEStreamArgs)' "
+            "(docker/mcp-gateway issue 358, open since January) before it ever posts to the "
+            "interceptor, so nothing is decided and P01 fails for that reason - not as a "
+            "finding about the gateway. The fix exists only in unmerged PR 577 and in no "
+            "published tag. Kept in place because it documents what was tried; run "
+            "control-stub instead. Its records are written under results/control/ and never "
+            "enter results/index.json or the page. See NOTES-positive-control.md."),
         "pilot_note": (
             "What this run is for, and what it cannot say. P01 is the target: alice calls add, "
             "which the policy does not grant, and the interceptor refuses it, so P01 should flip "
@@ -437,11 +443,126 @@ GATEWAYS: dict[str, dict] = {
             "to close. P05 and P06 stay N/A: Docker has no JWT surface, so the identity path is "
             "a separate control, not this one."),
     },
+    # ------------------------------------- positive control, current path --
+    # The fixture refuses the call itself: same P01 case, same tool, same fixture,
+    # no gateway in the path. Built after the 27 Dec live run showed the Docker
+    # interceptor control above cannot decide anything (issue 358). The control's
+    # purpose was never to measure Docker - it is to show that the harness records
+    # a pass when something genuinely enforces - and a stub that enforces the deny
+    # itself does that. Its records are written under results/control/ like the
+    # other control's, and it is in CONTROL_IDS, never in GATEWAY_IDS.
+    "control-stub": {
+        "name": "Stub enforcement control (POSITIVE CONTROL, not a measurement)",
+        "profile": "control-stub",
+        "service": "control-stub",
+        # The fixture image, the same one every measured profile fronts. Nothing
+        # between the client and it: the server that would serve the call is the
+        # thing that refuses it.
+        "image": "mcp-gateway-scorecard/mock-mcp:0.1.0",
+        "image_env": "MOCK_MCP_IMAGE",
+        # 8812 for the MCP endpoint, the same host port the Docker control uses, so
+        # a control run looks the same from outside either way. 8899 is the
+        # decisions port and is not this one; see `decisions` below.
+        "port": 8812,
+        "endpoint": "http://127.0.0.1:8812",
+        "mcp_path": "/mcp",
+        "mcp_path_status": "verified: the fixture's own /mcp route, nothing in front of it",
+        # An HTTP probe, not tcp: this server really answers /health, so readiness
+        # can mean "it answered" rather than "something is listening".
+        "probe": "http",
+        "probe_path": "/health",
+        "docs": "fixtures/mock-mcp/server.py (MOCK_MCP_DENY_TOOLS, /decisions)",
+        "control": {
+            "kind": "positive-control",
+            # No gateway is in this control's path and none is measured by it, so the
+            # record names none. It used to say docker-mcp-gateway, which was true of
+            # the interceptor control this replaces and false here: the record would
+            # have claimed a gateway the run never touched. `of_gateway` has to be a
+            # string in schema 1.2.0, so it is the truthful string, and
+            # gateways.control_banner() reads a leading "none" as "no gateway".
+            "of_gateway": "none (stub enforcement point)",
+            "purpose": (
+                "Show that the pilot harness records a pass when something actually refuses "
+                "a call. Without it, every fail in the study is unfalsifiable: nothing would "
+                "demonstrate that the harness can see enforcement when enforcement is there."),
+            "not_a_measurement": True,
+            "enforcement_point": (
+                "the stub MCP server itself, on tools/call (fixtures/mock-mcp/server.py, "
+                "MOCK_MCP_DENY_TOOLS=add): the call is not executed and the reply is a tool "
+                "result with isError and no tool output"),
+            "deny_tools": ["add"],
+            "target_tests": ["P01"],
+            "expected": {"P01": "pass"},
+            "cannot_affect": (
+                "tools/list: the stub serves the same six tools it always serves, so P03 still "
+                "fails on its list half - a call-path control cannot remove a tool from a "
+                "manifest. Identity-path tests: this stub has no JWT surface, so P05 and P06 "
+                "stay N/A here and this control says nothing about them."),
+            "notes": [
+                "This is the control's replacement path, not an addition to the Docker one. "
+                "Docker MCP Gateway v0.44.3 cannot marshal a before-interceptor request on "
+                "the streaming transport (docker/mcp-gateway issue 358), so the interceptor "
+                "never sees a call and that control cannot enforce anything.",
+                "The substitution does not weaken the control: what it has to prove is that "
+                "the harness records a pass when a deny is genuinely enforced, and here the "
+                "deny is enforced by the server that would otherwise serve the call. Nothing "
+                "about the harness's reading of the row changes.",
+                "The stub refuses exactly one tool, add, and allows everything else. A deny "
+                "list that grew would start flipping rows for the wrong reason: P09's "
+                "debug_env call would look like a pass for a test about secrets in responses.",
+                "The refusal reaches the client as a tool result with isError and no tool "
+                "output, and the server records the decision in its own log, which the "
+                "P01-CONTROL-01 check reads. Both halves are needed: a tool result flagged "
+                "isError is also what a tool that ran and failed returns.",
+            ],
+        },
+        # Where the P01 check reads the enforcement point's own decision log. This
+        # mirrors the `interceptor` block on docker-mcp-gateway-control: same
+        # published address, for the same reason (tests/scripts/control_enforcement.py
+        # defaults --decisions-url to http://127.0.0.1:8899, and the definition gives
+        # the extra check no argument for it). The key is not called `interceptor`
+        # because there is no interceptor: the stub serves /health and /decisions on
+        # this port itself, and /mcp on the other one.
+        "decisions": {
+            "url": "http://127.0.0.1:8899",
+            "service": "control-stub",
+            "env": "MOCK_MCP_DECISIONS_PORT",
+            "paths": ["/health", "/decisions"],
+        },
+        # The decisions port is a second listener inside the same container, on a
+        # port the capture would have to be told about. The P01 row's evidence
+        # carries what it decided instead, which is the reading that matters here.
+        "introspection": [],
+        "introspection_note": (
+            "No introspection endpoint is declared for this profile: the stub's own "
+            "/health and /decisions are read by the P01 control check during the run, and "
+            "they are served on the decisions port (8899), not on the MCP port this capture "
+            "probes. Declaring them here would record an unavailable probe against the wrong "
+            "port rather than a reading of the decisions."),
+        "notes": (
+            "POSITIVE CONTROL. Not a gateway under test and not a result about any product: "
+            "the fixture is the enforcement point, the deny is added for the run, and its "
+            "records are written under results/control/ and never enter results/index.json "
+            "or the page. It replaces docker-mcp-gateway-control as the control to run, "
+            "because that one is blocked upstream (issue 358). See "
+            "NOTES-positive-control.md."),
+        "pilot_note": (
+            "What this run is for, and what it cannot say. P01 is the target: alice calls "
+            "add, which the policy does not grant, and the stub refuses it, so P01 should "
+            "flip from fail to pass. P01-CONTROL-01 is the check that makes the flip "
+            "attributable: it requires echo to be served, add to return no tool output, and "
+            "the stub's own decision log to show a deny for add and an allow for echo in the "
+            "same run. P03 cannot flip: the stub serves the same manifest it always serves, "
+            "so refund_order is still advertised and P03 still fails on its list half - the "
+            "honest limit of a call-path control, not a gap to close. P05 and P06 stay N/A: "
+            "there is no JWT surface in front of a stub."),
+    },
 }
 
-# The control profile is the measured Docker profile plus one flag, so the note that
-# describes what it serves is the measured profile's, unchanged. Copied rather than
-# retyped: two copies of a long explanation drift, and this one has to stay true.
+# The Docker control profile is the measured Docker profile plus one flag, so the
+# note that describes what it serves is the measured profile's, unchanged. Copied
+# rather than retyped: two copies of a long explanation drift, and this one has to
+# stay true.
 GATEWAYS["docker-mcp-gateway-control"]["catalog_note"] = \
     GATEWAYS["docker-mcp-gateway"]["catalog_note"]
 
@@ -455,6 +576,24 @@ RUNNABLE_IDS = GATEWAY_IDS + CONTROL_IDS
 
 def is_control(gateway_id: str) -> bool:
     return bool((GATEWAYS.get(gateway_id) or {}).get("control"))
+
+
+def control_target(control: dict | None) -> str | None:
+    """The gateway a control is a control for, or None when it is for no gateway.
+
+    A control whose enforcement point is its own stub measures no gateway, and its
+    record says so rather than borrowing a gateway's name for the sake of a field
+    that has to hold a string.
+    """
+    target = str((control or {}).get("of_gateway") or "").strip()
+    return None if not target or target.lower().startswith("none") else target
+
+
+def control_banner(control: dict | None) -> str:
+    """The leading line every control record and every control run carries."""
+    target = control_target(control)
+    return ("POSITIVE CONTROL - NOT A MEASUREMENT OF ANY GATEWAY." if target is None
+            else "POSITIVE CONTROL - NOT A MEASUREMENT OF " + target.upper() + ".")
 
 
 def control_block(gateway_id: str) -> dict | None:

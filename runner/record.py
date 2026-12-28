@@ -128,12 +128,19 @@ def build(
         # purpose: a reader who opens this file must not have to reach the notes to
         # learn that it is a control, and a script that reads only run.notes must
         # not miss it either.
+        #
+        # The banner comes from the control itself: a control that measures no
+        # gateway says "NOT A MEASUREMENT OF ANY GATEWAY", because naming one it
+        # never touched is the kind of quiet mislabel this control exists to prevent.
+        # The sentence after it names the enforcement point rather than describing a
+        # profile, since the two controls are enforced in different places.
         notes.insert(0, (
-            "POSITIVE CONTROL - NOT A MEASUREMENT OF " + str(control.get("of_gateway", "")).upper()
-            + ". This run exists to show the harness can record a pass when something enforces. "
-            "It is that gateway's profile plus one enforcement point, it is written under "
-            "results/control/, and it is excluded from results/index.json and the page. "
-            "See NOTES-positive-control.md."))
+            gateways.control_banner(control)
+            + " This run exists to show the harness can record a pass when a tool call is "
+            "refused by policy. Its enforcement point is "
+            + str(control.get("enforcement_point") or "an added check")
+            + ", it is written under results/control/, and it is excluded from "
+            "results/index.json and the page. See NOTES-positive-control.md."))
     record_body = {
         "schema_version": SCHEMA_VERSION,
         "run": {

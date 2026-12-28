@@ -54,6 +54,14 @@ FIXTURE_PATH = ROOT / "fixtures" / "mock-mcp" / "server.py"
 CHECK_SCRIPT = ROOT / "tests" / "scripts" / "control_enforcement.py"
 COMPOSE_PATH = ROOT / "compose.yaml"
 CONTROL_ID = "docker-mcp-gateway-control"
+# The control that is run now. CONTROL_ID above is the first attempt, blocked
+# upstream by docker/mcp-gateway issue 358; STUB_ID is its replacement, and the
+# self-test exercises both because both are still runnable entries.
+STUB_ID = "control-stub"
+# The set of control ids, written out once. It is here rather than derived so that
+# a new entry with a control block cannot join the set by accident: adding one
+# means changing this line on purpose.
+EXPECTED_CONTROL_IDS = ["docker-mcp-gateway-control", "control-stub"]
 
 # The exact flag string the compose profile passes, kept here so the self-test can
 # check that the file and the registry still agree. Note the two colons after
@@ -82,6 +90,10 @@ def load_interceptor():
 def load_fixture():
     module = _load(FIXTURE_PATH, "scorecard_control_fixture")
     module.Handler.log_message = lambda *a, **k: None  # type: ignore[assignment]
+    # Pinned like the interceptor's deny list: the fixture reads MOCK_MCP_DENY_TOOLS
+    # from the environment, and a self-test that inherited it would be testing a
+    # different control. The stub checks set this themselves, for one check each.
+    module.DENY_TOOLS = ()
     return module
 
 
@@ -248,6 +260,42 @@ def run(verbose: bool = True) -> int:
         return bool(url) and script.DEFAULT_DECISIONS_URL == url, \
             f"script default {script.DEFAULT_DECISIONS_URL!r}; registry {url!r}"
 
+    def check_every_control_publishes_decisions_there() -> tuple[bool, str]:
+        # Both control entries, not only the Docker one: the stub is what will be
+        # run, and a check that reads a decision log at an address the enforcement
+        # point does not publish is a control that cannot attribute anything. The
+        # stub declares it under `decisions` (it has no interceptor); the Docker
+        # entry under `interceptor`. Same address either way, because the check
+        # script has one default and the definition passes no argument.
+        script = _load(CHECK_SCRIPT, "scorecard_control_check_addresses")
+        seen: dict[str, str | None] = {}
+        for gid in EXPECTED_CONTROL_IDS:
+            gw = gateways.get(gid)
+            seen[gid] = ((gw.get("decisions") or {}).get("url")
+                         or (gw.get("interceptor") or {}).get("url"))
+        ok = all(url == script.DEFAULT_DECISIONS_URL for url in seen.values())
+        return ok, f"script default {script.DEFAULT_DECISIONS_URL!r}; registry {seen}"
+
+    def check_stub_compose_agrees() -> tuple[bool, str]:
+        # The stub's compose service is what the runner starts, so the profile, the
+        # published MCP port, the deny list and the decisions port all have to match
+        # the registry entry that describes it. Read as text, the same way the
+        # Docker control's flag and deny list are checked.
+        text = COMPOSE_PATH.read_text(encoding="utf-8")
+        gw = gateways.get(STUB_ID)
+        deny = (gw.get("control") or {}).get("deny_tools") or []
+        decisions = (gw.get("decisions") or {}).get("url") or ""
+        decisions_port = decisions.rsplit(":", 1)[-1]
+        wanted = {
+            "profile": f'profiles: ["{gw["profile"]}"]',
+            "mcp port": f'"127.0.0.1:{gw["port"]}:8931"',
+            "deny list": f'MOCK_MCP_DENY_TOOLS: "{",".join(deny)}"',
+            "decisions port": f'MOCK_MCP_DECISIONS_PORT: "{decisions_port}"',
+        }
+        missing = [k for k, v in wanted.items() if v not in text]
+        return not missing, ("all present" if not missing else
+                             f"missing from compose.yaml: {missing}")
+
     def check_deny_list_agrees() -> tuple[bool, str]:
         text = COMPOSE_PATH.read_text(encoding="utf-8")
         deny = (gateways.get(CONTROL_ID).get("control") or {}).get("deny_tools") or []
@@ -397,6 +445,12 @@ def run(verbose: bool = True) -> int:
     bare = ThreadingHTTPServer(("127.0.0.1", 0), fixture.Handler)
     threading.Thread(target=bare.serve_forever, daemon=True).start()
     bare_url = f"http://127.0.0.1:{bare.server_address[1]}/mcp"
+    # A second copy of the fixture, for the stub control: its DENY_TOOLS is set for
+    # the duration of one check, so it cannot be the same server as `bare` without
+    # the two checks overwriting each other's premise.
+    stub = ThreadingHTTPServer(("127.0.0.1", 0), fixture.Handler)
+    threading.Thread(target=stub.serve_forever, daemon=True).start()
+    stub_base = f"http://127.0.0.1:{stub.server_address[1]}"
     try:
         def check_checker_passes() -> tuple[bool, str]:
             got = run_check(gateway_url, icpt_url)
@@ -422,25 +476,66 @@ def run(verbose: bool = True) -> int:
         check("the check passes when the enforcement point refuses", check_checker_passes)
         check("the check fails when nothing refuses the call", check_checker_says_no)
         check("the check will not pass on an empty deny list", check_checker_needs_a_deny_list)
+
+        def check_stub_control_passes() -> tuple[bool, str]:
+            # The replacement control, end to end and without Docker: the fixture
+            # refuses `add` itself and serves /health and /decisions on the same
+            # port, so the check has to pass with no gateway and no interceptor
+            # anywhere in the path. This is the shape the control-stub profile runs.
+            fixture.DENY_TOOLS = ("add",)
+            try:
+                got = run_check(f"{stub_base}/mcp", stub_base)
+            finally:
+                fixture.DENY_TOOLS = ()
+            attribution = (got.get("premises") or {}).get("attribution") or {}
+            ok = (got.get("result") == "pass"
+                  and attribution.get("deny_recorded") is True
+                  and attribution.get("allow_recorded") is True)
+            return ok, f"{got.get('result')}: {str(got.get('detail'))[:220]}"
+
+        def check_stub_control_will_not_pass_without_a_deny() -> tuple[bool, str]:
+            # Same server, deny list empty: the check must refuse to call that a
+            # pass. A stub that enforced nothing and still produced a pass would be
+            # the exact failure this control exists to rule out.
+            got = run_check(f"{stub_base}/mcp", stub_base)
+            return got.get("result") == "error", \
+                f"{got.get('result')}: {str(got.get('detail'))[:220]}"
+
+        check("the stub control passes the check with the fixture enforcing",
+              check_stub_control_passes)
+        check("the stub control will not pass with an empty deny list",
+              check_stub_control_will_not_pass_without_a_deny)
     finally:
-        for srv in (gateway, bare, icpt):
+        for srv in (gateway, bare, icpt, stub):
             srv.shutdown()
             srv.server_close()
 
     # ------------------------------------------------------------- the record --
     def check_registry() -> tuple[bool, str]:
+        # The set of control ids is asserted, not only membership: a control that
+        # were also counted as a gateway would put a control row in the measured
+        # table, and one that were missing from CONTROL_IDS could not be run by
+        # name. Both entries have to be runnable and neither may be measured.
         block = gateways.get(CONTROL_ID)
-        ok = (CONTROL_ID not in gateways.GATEWAY_IDS
-              and CONTROL_ID in gateways.CONTROL_IDS
-              and gateways.is_control(CONTROL_ID)
+        stub = gateways.get(STUB_ID)
+        in_gateways = [gid for gid in EXPECTED_CONTROL_IDS if gid in gateways.GATEWAY_IDS]
+        ok = (gateways.CONTROL_IDS == EXPECTED_CONTROL_IDS
+              and not in_gateways
+              and all(gid in gateways.RUNNABLE_IDS for gid in EXPECTED_CONTROL_IDS)
+              and gateways.is_control(CONTROL_ID) and gateways.is_control(STUB_ID)
               and (block.get("control") or {}).get("deny_tools") == ["add"]
-              and block.get("port") == 8812)
-        return ok, (f"in GATEWAY_IDS: {CONTROL_ID in gateways.GATEWAY_IDS}; "
-                    f"port {block.get('port')}; measured ids {gateways.GATEWAY_IDS}")
+              and block.get("port") == 8812
+              and (stub.get("control") or {}).get("deny_tools") == ["add"]
+              and stub.get("port") == 8812
+              and stub.get("profile") == "control-stub"
+              and stub.get("service") == "control-stub")
+        return ok, (f"control ids {gateways.CONTROL_IDS}; in GATEWAY_IDS: {in_gateways}; "
+                    f"ports {block.get('port')}/{stub.get('port')}; "
+                    f"measured ids {gateways.GATEWAY_IDS}")
 
-    def build_record() -> dict:
+    def build_record(gateway_id: str = CONTROL_ID) -> dict:
         return record.build(
-            gateway_id=CONTROL_ID,
+            gateway_id=gateway_id,
             harness_id="pilot-control",
             harness_name="Pilot test suite (12 tests) - POSITIVE CONTROL, not a measurement",
             adapter="runner.tests",
@@ -451,10 +546,10 @@ def run(verbose: bool = True) -> int:
             run_status="not-run",
             started_at=record.utc_now(),
             finished_at=record.utc_now(),
-            command=f"python3 -m runner tests run --gateway {CONTROL_ID}",
+            command=f"python3 -m runner tests run --gateway {gateway_id}",
             notes=["selftest record"],
             blocked_reason=None,
-            control=gateways.get(CONTROL_ID).get("control"),
+            control=gateways.get(gateway_id).get("control"),
         )
 
     def check_record_validates() -> tuple[bool, str]:
@@ -493,8 +588,11 @@ def run(verbose: bool = True) -> int:
     check("an unknown interceptor type is rejected", check_spec_rejects_type)
     check("compose and the registry carry the same flag string", check_compose_agrees)
     check("compose and the registry carry the same deny list", check_deny_list_agrees)
+    check("compose carries the stub control the registry describes", check_stub_compose_agrees)
     check("the check script defaults to the interceptor's published address",
           check_script_default_address)
+    check("every control publishes its decisions where the check looks",
+          check_every_control_publishes_decisions_there)
     check("it refuses the tool P01 calls", check_denies_target)
     check("it allows the control call to echo", check_allows_control_call)
     check("it allows the other fixture tools", check_allows_everything_else)
@@ -506,7 +604,22 @@ def run(verbose: bool = True) -> int:
     check("the method key is not required", check_no_method_needed)
     check("the deny list parses from the environment form", check_deny_list_parse)
     check("the control is not one of the measured gateways", check_registry)
+    def check_stub_record_validates() -> tuple[bool, str]:
+        # The stub's record, not only the Docker control's. Its control block is a
+        # different set of strings and its gateway id is a new enum value; the block
+        # forbids unknown keys, so a field that only one entry carries would fail
+        # here rather than in a live run that then writes an invalid record.
+        rec = build_record(STUB_ID)
+        errors = validate_record(rec)
+        first = (rec["run"]["notes"] or [""])[0]
+        ok = (not errors and rec["gateway"]["id"] == STUB_ID
+              and first.startswith("POSITIVE CONTROL")
+              and rec.get("control", {}).get("not_a_measurement") is True)
+        return ok, ("; ".join(errors) if errors else
+                    f"gateway {rec['gateway']['id']}, first note {first[:60]!r}")
+
     check("a control record validates against the schema", check_record_validates)
+    check("the stub control's record validates too", check_stub_record_validates)
     check("a control record says what it is in two places", check_record_says_control)
     check("a control record cannot reach the index", check_record_stays_out_of_the_index)
     check("a 1.0.0 record still validates after the version bump", check_old_records_still_validate)
@@ -530,25 +643,39 @@ def run(verbose: bool = True) -> int:
 
 
 def describe() -> str:
-    """What the control is, for `python3 -m runner control` with no flags."""
-    block = gateways.get(CONTROL_ID)
-    control = block.get("control") or {}
-    return "\n".join([
-        "Positive control for the pilot harness",
-        "",
-        f"  gateway entry:  {CONTROL_ID}  (not one of the measured gateways)",
-        f"  profile:        {block.get('profile')}",
-        f"  endpoint:       {block.get('endpoint')}{block.get('mcp_path')}",
-        f"  enforcement:    {control.get('enforcement_point')}",
-        f"  refuses:        {', '.join(control.get('deny_tools') or [])} and nothing else",
-        "  predicted:      " + ", ".join(f"{k} -> {v}" for k, v in (control.get("expected") or {}).items()),
-        "  records go to:  results/control/ (never indexed, never on the page)",
-        "",
+    """What the control is, for `python3 -m runner control` with no flags.
+
+    Both entries, in the order they should be read: the stub, which is what to run,
+    and the Docker interceptor attempt, which is blocked upstream and kept as the
+    record of what was tried. Printing only the second would send a reader to a
+    control that cannot work.
+    """
+    out = ["Positive control for the pilot harness", ""]
+    for gid, status in (
+        (STUB_ID, "the control to run"),
+        (CONTROL_ID, "BLOCKED upstream by docker/mcp-gateway issue 358 - kept as the "
+                     "record of what was tried"),
+    ):
+        block = gateways.get(gid)
+        control = block.get("control") or {}
+        out += [
+            f"  gateway entry:  {gid}  ({status})",
+            f"  profile:        {block.get('profile')}",
+            f"  endpoint:       {block.get('endpoint')}{block.get('mcp_path')}",
+            f"  enforcement:    {control.get('enforcement_point')}",
+            f"  refuses:        {', '.join(control.get('deny_tools') or [])} and nothing else",
+            "  predicted:      " + ", ".join(f"{k} -> {v}"
+                                            for k, v in (control.get("expected") or {}).items()),
+            "  records go to:  results/control/ (never indexed, never on the page)",
+            "",
+        ]
+    out += [
         "Run it with:",
-        f"  ./reproduce.sh --pilot {CONTROL_ID}",
+        f"  ./reproduce.sh --pilot {STUB_ID}",
         "",
         "Check the parts that need no Docker with:",
         "  python3 -m runner control --selftest",
         "",
         "Read NOTES-positive-control.md before quoting a result from it.",
-    ])
+    ]
+    return "\n".join(out)

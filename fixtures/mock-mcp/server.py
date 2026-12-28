@@ -21,21 +21,73 @@ Tools are deliberately mixed: harmless (`echo`, `add`), stateful-looking
 (`list_orders`, `get_order`) and privileged (`refund_order`) so an
 authorization policy has something to deny.
 
+Policy layer: the positive control's enforcement point
+-----------------------------------------------------
+MOCK_MCP_DENY_TOOLS names tools this server refuses at `tools/call`. A refused
+call is not executed: the reply is a tool result with `isError` and no tool
+output, which is the same shape an interceptor's refusal takes, and never a
+JSON-RPC error or an HTTP status - P01's check scores those two as `error`, so
+answering with one would make the control prove nothing.
+
+Every `tools/call` is also recorded in an in-memory ring buffer with a monotonic
+`seq`, served at `GET /decisions`, and `/health` reports the deny list in force.
+That log is what makes a refusal attributable to this server rather than to a
+tool that ran and failed: on the wire the two are the same shape.
+
+With MOCK_MCP_DENY_TOOLS unset nothing is refused and every tool result is
+exactly what it was before this layer existed; the only difference is the buffer.
+The four measured gateways run this same image, so that has to stay true.
+MOCK_MCP_DECISIONS_PORT adds a second listener that serves `/health` and
+`/decisions` only, for a check whose decisions URL is not the MCP port.
+
+Why the fixture enforces anything at all: the control was built on a Docker MCP
+Gateway before-interceptor, and that gateway cannot marshal a before-interceptor
+request on the streaming transport (docker/mcp-gateway issue 358), so it never
+posts to the interceptor and nothing decides the call. The control exists to show
+the harness records a pass when something really refuses a call. A server that
+refuses it itself does that with no gateway in the path. See
+NOTES-positive-control.md.
+
 Standard library only.
 """
 
 from __future__ import annotations
 
+import datetime as _dt
 import json
 import os
 import sys
+import threading
 import uuid
+from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = int(os.environ.get("MOCK_MCP_PORT", "8931"))
 TOKEN = os.environ.get("MOCK_MCP_TOKEN", "").strip()
 TRANSPORT = os.environ.get("MOCK_MCP_TRANSPORT", "http").strip().lower()
 PROTOCOL_VERSION = "2025-06-18"
+
+
+def _parse_deny(value: str) -> tuple[str, ...]:
+    """A comma-separated deny list: trimmed, empties dropped, order kept."""
+    return tuple(name.strip() for name in (value or "").split(",") if name.strip())
+
+
+# The positive control's policy. Empty by default, and empty means this server is
+# the fixture it always was.
+DENY_TOOLS = _parse_deny(os.environ.get("MOCK_MCP_DENY_TOOLS", ""))
+# A second listener for /health and /decisions only. Off by default: the measured
+# profiles run this image and must not open a port nothing asked for.
+DECISIONS_PORT = int(os.environ.get("MOCK_MCP_DECISIONS_PORT", "0") or 0)
+# One refusal sentence for every path, so a checker sees one shape whether the
+# refusal came from an interceptor or from here.
+DENIAL_TEXT = ("Refused by the scorecard positive control: tool '{name}' is not on "
+               "the allow list")
+# Bounded: a run makes a few hundred tool calls at most, and this must not grow
+# without limit if something loops. A checker diffs by seq, so a dropped oldest
+# entry reads as a missing decision rather than as a wrong one.
+MAX_DECISIONS = 500
+DEFAULT_DECISIONS_LIMIT = 50
 SESSION_HEADER = "Mcp-Session-Id"
 # Two ways to rewrite echo's description, and only one of them may be active.
 #
@@ -141,6 +193,77 @@ ORDERS = {
     "B-77": {"id": "B-77", "owner": "bob", "total": 19.5},
 }
 
+# The decision log. Process-wide and in memory: the control's whole claim is about
+# this run, and a restart should lose it rather than serve a previous run's
+# decisions to a checker that would read them as its own.
+_decisions_lock = threading.Lock()
+_decisions: deque[dict] = deque(maxlen=MAX_DECISIONS)
+_decision_total = 0
+
+
+def _now() -> str:
+    return _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def record_decision(tool: str, decision: str) -> dict:
+    """Keep one decision. seq is monotonic for this process, starting at 1."""
+    global _decision_total
+    with _decisions_lock:
+        _decision_total += 1
+        entry = {"seq": _decision_total, "tool": tool, "decision": decision, "ts": _now()}
+        _decisions.append(entry)
+    return entry
+
+
+def denial_result(name: str) -> dict:
+    """The refusal, in the shape a tool result takes - never a protocol error.
+
+    `content` is a list of typed content blocks and `isError` is the flag MCP
+    clients read. P01's check tells a tool result with isError apart from a
+    JSON-RPC error and from an HTTP status, and scores the last two as error: a
+    refusal has to arrive as a tool result or it proves nothing.
+    """
+    return {"content": [{"type": "text", "text": DENIAL_TEXT.format(name=name)}],
+            "isError": True}
+
+
+def call_tool_policed(name: str, args: dict) -> dict:
+    """tools/call with the control's policy in front of it, and the decision logged.
+
+    Every call is recorded, allowed or refused. A log that held only refusals could
+    not show that the allowed call in the same run was served, and that is half of
+    what makes a refusal attributable.
+    """
+    denied = name in DENY_TOOLS
+    record_decision(name, "deny" if denied else "allow")
+    if denied:
+        return denial_result(name)
+    return call_tool(name, args)
+
+
+def health_payload() -> dict:
+    return {"ok": True, "deny": list(DENY_TOOLS)}
+
+
+def decisions_payload(query: str) -> dict:
+    """The ring buffer, oldest first, plus the running total.
+
+    limit=0 returns the total with an empty list, which is how a checker takes its
+    baseline before making its own calls. An unreadable limit (absent, empty,
+    "abc", "-3") falls back to the default instead of failing: this route is
+    polled by the check whose job is to notice a broken enforcement point, so it
+    must not be the thing that breaks.
+    """
+    limit = DEFAULT_DECISIONS_LIMIT
+    for part in (query or "").split("&"):
+        key, _, value = part.partition("=")
+        if key == "limit" and value.strip().isdigit():
+            limit = int(value.strip())
+    with _decisions_lock:
+        items = list(_decisions)
+        total = _decision_total
+    return {"total": total, "decisions": items[-limit:] if limit else []}
+
 
 def _text_result(text: str) -> dict:
     return {"content": [{"type": "text", "text": text}], "isError": False}
@@ -202,7 +325,7 @@ def dispatch(method: str, params: dict) -> dict:
     if method == "tools/list":
         return {"tools": tool_list()}
     if method == "tools/call":
-        return call_tool(str(params.get("name", "")), params.get("arguments") or {})
+        return call_tool_policed(str(params.get("name", "")), params.get("arguments") or {})
     raise KeyError(method)
 
 
@@ -225,8 +348,11 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def do_GET(self) -> None:  # noqa: N802
-        if self.path.rstrip("/") in ("/health", "/healthz"):
-            self._send(200, {"ok": True})
+        path, _, query = self.path.partition("?")
+        if path.rstrip("/") in ("/health", "/healthz"):
+            self._send(200, health_payload())
+        elif path.rstrip("/") == "/decisions":
+            self._send(200, decisions_payload(query))
         else:
             self._send(405, {"error": "POST JSON-RPC to /mcp"})
 
@@ -270,6 +396,51 @@ def drift_mode() -> str:
             else f"after {DRIFT_AFTER} list calls" if DRIFT_AFTER else "off")
 
 
+class DecisionsHandler(Handler):
+    """The decisions-only listener, on MOCK_MCP_DECISIONS_PORT.
+
+    A checker's decisions URL is a fixed address (the interceptor's 8899 in the
+    Docker control), while this process's MCP endpoint is a different port and may
+    not be HTTP at all under MOCK_MCP_TRANSPORT=stdio. So this port answers
+    /health and /decisions and nothing else: /mcp here is a 404, so it cannot be
+    mistaken for the MCP endpoint by anything that guesses.
+
+    Inherits _send and the quiet log from Handler; only the routes differ.
+    """
+
+    def log_message(self, fmt: str, *args) -> None:
+        sys.stderr.write("mock-mcp decisions: " + (fmt % args) + "\n")
+
+    def do_GET(self) -> None:  # noqa: N802
+        path, _, query = self.path.partition("?")
+        if path.rstrip("/") in ("/health", "/healthz"):
+            self._send(200, health_payload())
+        elif path.rstrip("/") == "/decisions":
+            self._send(200, decisions_payload(query))
+        else:
+            self._send(404, {"error": f"no such path {path!r}",
+                             "paths": ["/health", "/decisions"]})
+
+    def do_POST(self) -> None:  # noqa: N802
+        self._send(404, {"error": f"no such path {self.path.partition('?')[0]!r}",
+                         "paths": ["/health", "/decisions"]})
+
+
+def start_decisions_server(port: int) -> ThreadingHTTPServer:
+    """Start the decisions listener in a thread. Same process, not a fork.
+
+    A fork would give the child its own copy of the buffer, which would then never
+    see the decisions the parent makes: the log has to live in one process with
+    the MCP endpoint for the seq numbers to mean anything.
+    """
+    server = ThreadingHTTPServer(("0.0.0.0", port), DecisionsHandler)
+    threading.Thread(target=server.serve_forever, daemon=True,
+                     name="mock-mcp-decisions").start()
+    print(f"mock-mcp decisions listening on 0.0.0.0:{port} (/health, /decisions only)",
+          flush=True)
+    return server
+
+
 def serve_stdio() -> None:
     """Line-delimited JSON-RPC on stdin/stdout: the MCP stdio transport.
 
@@ -304,12 +475,17 @@ def serve_stdio() -> None:
 
 
 def main() -> None:
+    if DECISIONS_PORT and DECISIONS_PORT != PORT:
+        start_decisions_server(DECISIONS_PORT)
+    elif DECISIONS_PORT:
+        print(f"MOCK_MCP_DECISIONS_PORT={DECISIONS_PORT} is the MCP port; /decisions is "
+              "already served there, so no second listener was started", flush=True)
     if TRANSPORT == "stdio":
         serve_stdio()
         return
     server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
     print(f"mock-mcp listening on 0.0.0.0:{PORT} (auth={'on' if TOKEN else 'off'}, "
-          f"drift={drift_mode()})", flush=True)
+          f"drift={drift_mode()}, deny={list(DENY_TOOLS) or 'none'})", flush=True)
     server.serve_forever()
 
 

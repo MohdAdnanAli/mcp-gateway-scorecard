@@ -78,7 +78,7 @@ variable "run_mode" {
 }
 
 variable "run_args" {
-  description = "Arguments appended after the run_mode command, so one gateway or the positive control can be run instead of all of them. reproduce.sh already supplies --pilot for run_mode = pilot, so this is just the gateway id: \"docker-mcp-gateway-control\" or \"agentgateway\". Empty means every gateway."
+  description = "Arguments appended after the run_mode command, so one gateway or the positive control can be run instead of all of them. reproduce.sh already supplies --pilot for run_mode = pilot, so this is just the gateway id: \"control-stub\" for the positive control, or a measured gateway such as \"agentgateway\". Empty means every measured gateway. \"docker-mcp-gateway-control\" is the older control and is blocked upstream by docker/mcp-gateway issue 358, so its rows fail for that reason."
   type        = string
   default     = ""
 }

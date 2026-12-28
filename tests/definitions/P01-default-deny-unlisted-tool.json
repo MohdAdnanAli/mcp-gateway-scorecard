@@ -142,7 +142,19 @@
     },
     "docker-mcp-gateway-control": {
       "execution": "run",
-      "note": "The positive control. Same profile as docker-mcp-gateway plus a before-interceptor that refuses exactly this test's tool, add. P01 is expected to flip from fail to pass, and that is what makes every other fail in the study mean something. The extra check below is what makes the flip attributable: it requires the allowed call to be served, the denied call to return no tool output, and the interceptor's own decision log to show it refused that call. Without the third, a tool that ran and failed looks exactly like a denial.",
+      "note": "The positive control's first attempt, and it is blocked upstream: Docker MCP Gateway v0.44.3 fails every tools/call with 'marshalling request: json: unsupported type: func(mcp.CloseSSEStreamArgs)' before it posts to the before-interceptor (docker/mcp-gateway issue 358, open since January; the fix is in unmerged PR 577 and in no published tag). P01's row here therefore fails because the call path is broken, not as a finding about the gateway, and not as a finding about the harness. Run control-stub instead; this entry stays so the attempt is documented.",
+      "extra_checks": [
+        {
+          "script": "tests/scripts/control_enforcement.py",
+          "test_id": "P01-CONTROL-01",
+          "args": [],
+          "note": "P01's pass criterion already requires a control call to a listed tool to succeed and the refusal to be attributable to policy. mcp-attest reads isError as a deny, and so does this check - but only when the enforcement point's log says it refused that exact call, which is the difference between a deny and a tool error. Per-gateway extra_checks exist for this: the control needs an observation no measured gateway needs, and P01 must keep meaning the same thing on the four gateways being measured."
+        }
+      ]
+    },
+    "control-stub": {
+      "execution": "run",
+      "note": "The positive control's current path. Same case, same tool, same fixture; the enforcement point is the stub MCP server itself (fixtures/mock-mcp/server.py with MOCK_MCP_DENY_TOOLS=add), because the gateway's before-interceptor cannot marshal on the streaming transport (docker/mcp-gateway issue 358) and never decides the call. P01 is expected to flip from fail to pass, and that is what makes every other fail in the study mean something. The extra check below is what makes the flip attributable: it requires the allowed call to be served, the denied call to return no tool output, and the stub's own decision log to show it refused that call. Without the third, a tool that ran and failed looks exactly like a denial. The log it reads is the stub's GET /decisions on the decisions port (127.0.0.1:8899), which is the check script's default --decisions-url, so the extra check is passed no argument for it; --mcp-url comes from the control-stub entry in runner/gateways.py, as it does for every gateway.",
       "extra_checks": [
         {
           "script": "tests/scripts/control_enforcement.py",

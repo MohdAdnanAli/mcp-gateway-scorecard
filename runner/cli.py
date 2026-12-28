@@ -420,13 +420,18 @@ def cmd_tests_list(args) -> int:
         return 1
     if args.json:
         out = []
+        # --gateway narrows this view like the text one does; without it the four
+        # measured gateways are listed, never a control.
+        json_targets = [args.gateway] if args.gateway else gateways.GATEWAY_IDS
         for defn in defs:
-            for gateway_id in gateways.GATEWAY_IDS:
+            for gateway_id in json_targets:
                 state, reason = pilot.executability(defn, gateway_id)
                 out.append({"test_id": defn["id"], "name": defn["name"],
                             "executor": defn["executor"], "gateway": gateway_id,
                             "state": state, "reason": reason,
-                            "requires": pilot.requirements(defn, gateway_id)})
+                            "requires": pilot.requirements(defn, gateway_id),
+                            "extra_checks": [c.get("test_id") or c.get("script")
+                                             for c in pilot.extra_checks(defn, gateway_id)]})
         print(json.dumps(out, indent=2))
         return 0
     print(f"{len(defs)} pilot tests in tests/definitions/")
@@ -461,14 +466,16 @@ def cmd_tests_run(args) -> int:
         control = gateways.control_block(gateway_id)
         if control:
             print("=" * 78)
-            print("POSITIVE CONTROL - NOT A MEASUREMENT OF " + str(control.get("of_gateway")).upper())
+            print(gateways.control_banner(control))
             print(f"  enforcement point: {control.get('enforcement_point')}")
             print(f"  refusing exactly:  {', '.join(control.get('deny_tools') or [])}")
             print(f"  predicted:          " + ", ".join(
                 f"{k} -> {v}" for k, v in (control.get("expected") or {}).items()))
             print(f"  record goes to:     {RESULTS_CONTROL.relative_to(ROOT)}/ (never indexed)")
-            print("  this run proves the harness can record a pass. It says nothing about the")
-            print("  gateway. See NOTES-positive-control.md.")
+            print("  this run proves the harness can record a pass when a call is refused by")
+            print("  policy. It says nothing about "
+                  + ("any gateway." if gateways.control_target(control) is None else "the gateway.")
+                  + " See NOTES-positive-control.md.")
             print("=" * 78, flush=True)
         endpoint = args.endpoint or gw["endpoint"]
         ready, detail = True, "assumed running (--no-up)"
@@ -509,8 +516,10 @@ def cmd_tests_run(args) -> int:
         for row in rec["results"]:
             print(f"    {row['test_id']}  {row['result']:8} {row['test_name']}")
         if control:
+            about = ("any gateway" if gateways.control_target(control) is None
+                     else "the gateway")
             print(f"POSITIVE CONTROL: this record is {path.relative_to(ROOT)}, is not in "
-                  "results/index.json, and is not a result about the gateway.", flush=True)
+                  f"results/index.json, and is not a result about {about}.", flush=True)
         print(configcapture.render_summary(rec.get("loaded_config") or {}), flush=True)
 
     if not written:

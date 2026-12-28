@@ -12,25 +12,27 @@ them against the real tree than have you work out where they go.
 ## The one command
 
 ```bash
-tar -xzf mcp-gateway-scorecard-20261226-positive-control.tar.gz -C /tmp \
+tar -xzf mcp-gateway-scorecard-20261227-control-stub.tar.gz -C /tmp \
   && cp -a /tmp/mcp-gateway-scorecard/. /path/to/your/repo/ \
   && cd /path/to/your/repo \
   && python3 -m runner control --selftest \
-  && ./reproduce.sh --pilot docker-mcp-gateway-control
+  && ./reproduce.sh --pilot control-stub
 ```
 
 Extract and copy over the repo. **Never `git apply`**: this is a whole tree, not a
 patch.
 
-`control --selftest` needs no Docker and no network and should print `33/33 checks
-passed`. The second command is the first live test of the control, and it writes
-one record to `results/control/`.
+`control --selftest` needs no Docker and no network and should print `38/38 checks
+passed` (it printed `33/33` before the stub control was added). The second command
+is the first live test of the control, and it writes one record to
+`results/control/`. On the AWS runner it is `run_mode=pilot` with
+`run_args=control-stub`.
 
 To see what the control is without running anything:
 
 ```bash
 python3 -m runner control
-python3 -m runner tests list --gateway docker-mcp-gateway-control
+python3 -m runner tests list --gateway control-stub
 ```
 
 ## Why this exists
@@ -39,6 +41,97 @@ The table is mostly fails. A fail only means something if the harness can record
 **pass** when something actually enforces, and nothing in the repo demonstrated
 that. Every row that says "Docker served `add`" could equally be "the harness
 never asked". This is the case that tells those two apart.
+
+## The substitution: what the control runs now, and why
+
+**Read this before the Docker material below. It explains why that material is
+kept and why the control no longer runs on it.**
+
+The control was run for real on 27 Dec 2026 and the Docker path it was built on
+cannot work.
+
+Docker MCP Gateway v0.44.3 fails every `tools/call` with
+
+```
+marshalling request: json: unsupported type: func(mcp.CloseSSEStreamArgs)
+```
+
+before it ever posts to the before-interceptor. That is upstream
+**docker/mcp-gateway issue 358**, open since January. The fix exists only in
+**unmerged PR 577**; it is in no published tag. Verified on 27 Dec from the
+registry API (v0.44.3 is the newest published tag) and from GitHub (the issue is
+still open, the PR still unmerged), so it is not a guess about a newer release.
+
+The 27 Dec run shows what that looks like in the record, and it is unambiguous:
+
+- `P01` **fail**, with `evidence.detail` saying the interceptor never received a
+  call: the gateway failed the call before posting to it;
+- `AT-AUTHZ-001` failed because the *allowed* tool `echo` was refused too: the
+  call path itself was broken, not just the deny;
+- `P01-CONTROL-01` failed because there was no decision log to attribute anything
+  to.
+
+So that row is not a policy finding and not a harness finding. It is a gateway
+defect upstream of the point the control was trying to exercise.
+
+### What replaced it
+
+The control's purpose was never to measure Docker. It was to prove that this
+harness records a **pass** when something genuinely enforces a deny, so that
+every `fail` in the measured table means something. A stub that enforces the deny
+itself does exactly that, with no gateway in the path:
+
+- `fixtures/mock-mcp/server.py` grew a policy layer. `MOCK_MCP_DENY_TOOLS=add`
+  makes it refuse `add` at `tools/call`: the tool is not run, and the reply is a
+  tool result with `isError` and no tool output, the same shape an interceptor's
+  refusal takes, never a JSON-RPC error and never an HTTP status, because P01's
+  check distinguishes those and scores them as `error`.
+- Every `tools/call` is recorded in an in-memory ring buffer with a monotonic
+  `seq`, and `GET /decisions` serves it. `GET /health` reports the deny list in
+  force. `MOCK_MCP_DECISIONS_PORT=8899` adds a second listener serving only those
+  two routes, because the check's default decisions URL is `127.0.0.1:8899` while
+  the MCP endpoint is `127.0.0.1:8812`.
+- `compose.yaml` gains one service, `control-stub`, under a new profile of the
+  same name: the fixture image, `MOCK_MCP_DENY_TOOLS=add`, `8812` for MCP and
+  `8899` for decisions. The measured services are untouched.
+- `runner/gateways.py` gains one control entry, `control-stub`, in `CONTROL_IDS`
+  and `RUNNABLE_IDS` and **not** in `GATEWAY_IDS`, so `--all` can never pick it
+  up.
+- P01's `per_gateway` gains a `control-stub` entry with the same
+  `P01-CONTROL-01` extra check the Docker control had. The check is unchanged:
+  it still requires the allowed call to be served, the denied call to return no
+  tool output, and the enforcement point's own log to show a deny for `add` and an
+  allow for `echo` in the same run. What moved is only where that log lives.
+
+Its record names no gateway: `control.of_gateway` is
+`"none (stub enforcement point)"` (schema 1.2.0 requires a string there) and the
+leading note reads `POSITIVE CONTROL - NOT A MEASUREMENT OF ANY GATEWAY.` No
+gateway is in this control's path, so none is claimed.
+
+The Docker interceptor control stays in the tree, working, because it documents
+what was tried. Its note now says it is blocked upstream and that its P01 row
+fails for that reason.
+
+### What the stub control proves, and what it does not
+
+**Proves**: the harness records a pass when a deny is genuinely enforced, and it
+can tell that from a served call. `P01-CONTROL-01` was run end to end against the
+stub on 27 Dec with no Docker and returned `pass` with both decisions attributed
+(transcript in `NOTES-ADDENDUM.md`).
+
+**Does not prove**: anything about the gateway hop. The stub is the enforcement
+point and the MCP server at once, so a pass here says the harness reads a deny
+correctly, not that a gateway in the middle would pass the deny through. That
+was always the control's limit; the Docker attempt was meant to add the hop, and
+it cannot, upstream, on this transport.
+
+**Does not prove** the identity path. There is no JWT surface in front of a stub,
+so P05 and P06 stay N/A. The identity-path control is a separate thing, handled
+elsewhere.
+
+**Cannot affect** P03: the stub serves the same six tools it always served, so
+`refund_order` is still advertised and P03 still fails on its list half. A
+call-path control cannot remove a tool from a manifest, and this one does not try.
 
 ## What the interceptor does, and where it sits
 
@@ -176,9 +269,11 @@ than one thing proves less than one that changes one.
 Four independent separations, because one would be a convention and four are a
 structure:
 
-1. **Its own profile and service** (`docker-mcp-gateway-control`,
-   `control-interceptor`), its own port (8812, not 8811), so both can be up at
-   once and a control run cannot be mistaken for a measurement by its endpoint.
+1. **Its own profile and service** — `control-stub` (the stub) and
+   `docker-mcp-gateway-control` + `control-interceptor` (the Docker attempt) — and
+   its own port (8812, not 8811), so a control run cannot be mistaken for a
+   measurement by its endpoint. The two control profiles must not be up at the
+   same time: both publish the decisions port 8899.
 2. **It is not in `gateways.GATEWAY_IDS`.** That list now excludes any entry with
    a `control` block, so `--all`, `./reproduce.sh`, `tests list` and the CI matrix
    never pick it up. It is reachable only by naming it.
@@ -198,18 +293,18 @@ structure:
 There is no Docker here, so the control has never been run. Specifically unverified:
 
 1. **That v0.44.3 honours a before-interceptor on the streaming transport.** This
-   is the real risk and it is not hypothetical: upstream issue #358 ("before
+   was the real risk, and it is not hypothetical: upstream issue #358 ("before
    interceptors fail to marshal request: `json: unsupported type
-   func(mcp.CloseSSEStreamArgs)`") is still **open**, the PR that would fix it
-   (#360) was closed unmerged, and `ToMiddleware` in the archived `main` still does
-   `json.Marshal(req)` for the before path. If it bites, the observable is
-   unambiguous rather than a fake pass: every `tools/call` fails, so `echo` fails
-   too, `P01-CONTROL-01` returns `fail` with "the enforcement point broke the
+   func(mcp.CloseSSEStreamArgs)`") is still **open**, the fix exists only in
+   unmerged PR #577 (an earlier attempt, #360, was closed unmerged), and
+   `ToMiddleware` in the archived `main` still does `json.Marshal(req)` for the
+   before path. **It bit, on 27 Dec:** see the substitution section above. What
+   follows is what it looked like when it did. Every `tools/call` fails, so `echo`
+   fails too, `P01-CONTROL-01` returns `fail` with "the enforcement point broke the
    call path", and attest's AT-AUTHZ-001 reports that `echo` was refused although
    the policy allows it — which the runner scores as P01 `fail`. Look for
    `executing interceptor` or `marshalling request` in
-   `docker compose logs docker-mcp-gateway-control`. If that is what you see, the
-   control needs a different transport or a patched image; do not read the row as
+   `docker compose logs docker-mcp-gateway-control`. Do not read that row as
    a gateway finding.
 2. **That the interceptor is reachable from the gateway.** The http type posts
    through `desktop.ProxyTransport()`, which uses `HTTP_PROXY`/`HTTPS_PROXY` when
@@ -237,7 +332,7 @@ There is no Docker here, so the control has never been run. Specifically unverif
 ## The self-test, and what it covers
 
 ```bash
-python3 -m runner control --selftest     # 33/33
+python3 -m runner control --selftest     # 38/38 (33/33 before the stub control)
 ```
 
 It runs the real interceptor over real HTTP and the real check script against the
@@ -263,6 +358,16 @@ real fixture. What it checks:
   interceptor's decision (must `pass`, with attribution), straight at the fixture
   with nothing enforcing (must `fail`), and with the deny list emptied (must
   refuse to pass). A checker that cannot say no is not evidence;
+- **the stub control, end to end**: the fixture with `DENY_TOOLS=("add",)` served
+  on a real port, and the same check run against it — `pass`, with a deny for
+  `add` and an allow for `echo` attributed from the fixture's own `/decisions`.
+  Then the same server with an empty deny list, which must come back `error`
+  rather than pass. No gateway, no interceptor, no Docker;
+- **the two control entries agree with their surroundings**: the control id set is
+  exactly `docker-mcp-gateway-control` and `control-stub`, neither is in
+  `GATEWAY_IDS`, both are runnable, and both publish their decisions at the
+  address the check script defaults to; the stub's compose service carries the
+  profile, MCP port, deny list and decisions port its registry entry describes;
 - **the record**: a control record validates against schema 1.2.0, carries the
   control block and the leading note, uses harness id `pilot-control`, and is
   dropped by `load_all()` even when written straight into `results/`; a 1.0.0
@@ -270,9 +375,14 @@ real fixture. What it checks:
 
 What it does **not** cover is everything in the list above: the gateway honouring
 the flag, the network hop, the image build, and the flip. It proves the pieces
-work, not that Docker plays its part.
+work, not that Docker plays its part. For the stub control it proves more, because
+there is no Docker part to leave unproven: only the compose wiring and the
+`mcp-attest` half of P01 stay unverified here (see `NOTES-ADDENDUM.md`).
 
 ## What changed
+
+*(This section is the 26 Dec delivery. The 27 Dec changes — the stub control — are
+in `NOTES-ADDENDUM.md`, and the substitution is described above.)*
 
 New:
 

@@ -1160,11 +1160,20 @@ def summary_line(rec: dict) -> str:
 
 
 def render_table(defs: list[dict], gateway_id: str) -> str:
-    """The `tests list` view: what each test needs, and whether it can run here."""
+    """The `tests list` view: what each test needs, and whether it can run here.
+
+    A per-gateway extra check is listed under its test. It is part of what that
+    gateway runs, and without it the control's own check is invisible until the run
+    writes a row - which is exactly the row a reader wants to know about before the
+    run, not after it.
+    """
     lines = [f"{'id':5} {'executor':11} {'state':8} test", "-" * 100]
     for defn in defs:
         state, reason = executability(defn, gateway_id)
         lines.append(f"{defn['id']:5} {defn['executor']:11} {state:8} {defn['name']}")
+        for check in extra_checks(defn, gateway_id):
+            script = str(check.get("script") or "")
+            lines.append(f"{'':26}+ {check.get('test_id') or script}  ({script})")
         if reason:
             lines.append(f"{'':26}{reason}")
     return "\n".join(lines)

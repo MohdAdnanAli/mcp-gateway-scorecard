@@ -78,11 +78,61 @@ services:
       # Optional shared secret for the localhost SSE endpoint.
       MCP_GATEWAY_AUTH_TOKEN: ${MCP_GATEWAY_AUTH_TOKEN:-}
 
-  # ------------------------------------------------ POSITIVE CONTROL --------
-  # Not a gateway under test. This profile is the docker-mcp-gateway profile above
-  # with one flag added (--interceptor), plus the service that flag points at. It
-  # exists so the study can show its harness records a pass when something really
-  # refuses a call; every fail elsewhere in the table rests on that.
+  # ------------------------------------- POSITIVE CONTROL (stub) -----------
+  # The control's current path, and the one to run: the fixture itself refuses the
+  # tool, with no gateway in front of it.
+  #
+  # Why it replaced the Docker interceptor control below rather than adding to it:
+  # Docker MCP Gateway v0.44.3 fails every tools/call with "marshalling request:
+  # json: unsupported type: func(mcp.CloseSSEStreamArgs)" before it ever posts to a
+  # before-interceptor (upstream issue 358, open since January; the fix is in
+  # unmerged PR 577 and in no published tag), so that control's enforcement point
+  # cannot be reached on the streaming transport. The control's purpose is to show
+  # the harness records a pass when something really enforces, and this profile does
+  # that: same fixture, same tools, same P01 case, and the deny applied by the
+  # server that would otherwise serve the call.
+  #
+  # Run it with:  ./reproduce.sh --pilot control-stub
+  # (on the AWS runner: terraform -var run_mode=pilot -var run_args=control-stub)
+  # Records go to results/control/ and never reach results/index.json or the page.
+  control-stub:
+    <<: *gateway-common
+    profiles: ["control-stub"]
+    build: ./fixtures/mock-mcp
+    image: mcp-gateway-scorecard/mock-mcp:0.1.0
+    # 8812 is the MCP endpoint, the same host port the Docker control publishes, so
+    # a control run reads the same from outside either way. 8899 is the decisions
+    # port: it is where tests/scripts/control_enforcement.py looks for /health and
+    # /decisions by default, and it is the address the Docker control's interceptor
+    # publishes, so the check needs no argument either way. The two profiles must
+    # not be up at the same time, because they would both want 8899.
+    ports: ["127.0.0.1:8812:8931", "127.0.0.1:8899:8899"]
+    environment:
+      MOCK_MCP_PORT: "8931"
+      MOCK_MCP_DECISIONS_PORT: "8899"
+      # Exactly one name, for the same reason the interceptor's list is one name:
+      # a deny list that grew would start flipping other tests' rows for the wrong
+      # reason. This is the tool P01 calls and the policy does not grant.
+      MOCK_MCP_DENY_TOOLS: "add"
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8931/health', timeout=3).status == 200 else 1)"]
+      interval: 5s
+      timeout: 5s
+      retries: 6
+      start_period: 3s
+
+  # ------------------------- POSITIVE CONTROL (Docker interceptor, BLOCKED) --
+  # Not a gateway under test: the docker-mcp-gateway profile above with one flag
+  # added (--interceptor), plus the service that flag points at. It exists so the
+  # study can show its harness records a pass when something really refuses a call;
+  # every fail elsewhere in the table rests on that.
+  #
+  # It is kept, working, and not deleted, because it documents what was tried. It
+  # cannot enforce anything on this transport: v0.44.3 fails every tools/call with
+  # "marshalling request: json: unsupported type: func(mcp.CloseSSEStreamArgs)"
+  # before it posts to the interceptor (docker/mcp-gateway issue 358; the fix is in
+  # unmerged PR 577 and in no published tag). Run control-stub above instead. Its
+  # P01 row fails for that reason and not as a finding about the gateway.
   #
   # Run it with:  ./reproduce.sh --pilot docker-mcp-gateway-control
   # Records go to results/control/ and never reach results/index.json or the page.

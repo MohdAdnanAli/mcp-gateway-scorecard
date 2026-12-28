@@ -121,9 +121,10 @@
             "contextforge",
             "microsoft",
             "agentgateway",
-            "docker-mcp-gateway-control"
+            "docker-mcp-gateway-control",
+            "control-stub"
           ],
-          "description": "The measured gateways, plus the one positive-control entry. A record whose gateway id is the control id also carries a control block, is written under results/control/, and is never indexed or rendered as a result about the product."
+          "description": "The measured gateways, plus the positive-control entries (control-stub is the current one; docker-mcp-gateway-control is its blocked upstream predecessor). A record whose gateway id is a control id also carries a control block, is written under results/control/, and is never indexed or rendered as a result about the product."
         },
         "name": {
           "type": "string"
@@ -907,7 +908,7 @@
         },
         "of_gateway": {
           "type": "string",
-          "description": "The measured gateway this control is the control for. The control profile is that gateway's profile plus one flag."
+          "description": "The measured gateway this control is the control for: the rows it is expected to flip are that gateway's. A control that reuses that gateway's profile differs from it by one flag (docker-mcp-gateway-control). A control whose enforcement point is its own stub measures no gateway at all, and names none: its value begins with \"none\" (control-stub: \"none (stub enforcement point)\"), and its record's leading note reads NOT A MEASUREMENT OF ANY GATEWAY. The field is a string in this version, so a truthful string is used rather than a gateway name."
         },
         "purpose": {
           "type": "string"
