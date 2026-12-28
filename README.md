@@ -3,6 +3,105 @@
 Which open-source MCP gateways enforce what they claim. Four gateways, two
 security harnesses, one command, every number traceable to a result file.
 
+## Results
+
+### What this measures
+
+Four MCP gateways, each pinned to a released image, run against the same mock MCP server and the same
+twelve tests. Each test asks one question that a gateway either claims to answer or does not. The claims
+are recorded separately, with quotations, in `claims-register-*.md`, so a result can be read against what
+the vendor actually published rather than against what a reader expects a gateway to do.
+
+### Environment
+
+One EC2 instance, 28 December 2026: Linux x86_64, kernel 7.0.0-1021-aws, 2 vCPU, 7,776 MB RAM, Python
+3.12.3, Docker 29.10.2, Docker Compose 5.8.1. All four gateways are profiles of one Compose project and were
+started in that one environment, alongside a mock MCP server (six tools: `echo`, `list_orders`, `get_order`,
+`add`, `refund_order`, `debug_env`) and a test IdP. Microsoft's container exited on startup; see the limits.
+
+| Gateway | Image | Digest |
+|---|---|---|
+| Docker MCP Gateway | `docker/mcp-gateway:v0.44.3` | `sha256:bae58d80...` |
+| IBM ContextForge | `ghcr.io/ibm/mcp-context-forge:v1.1.2` | `sha256:63eaf234...` |
+| agentgateway | `cr.agentgateway.dev/agentgateway:v1.8.1` | `sha256:d6298255...` |
+| Microsoft MCP Gateway | `ghcr.io/microsoft/mcp-gateway:1.0.1` | `sha256:5a01433b...` |
+
+Each gateway ran under one record: `results/<gateway>__pilot__20261228T06*.json`, with its per-test logs and
+verdicts under `results/raw/<run-id>/`. Eight tests ran through mcp-attest; four are standalone scripts.
+
+### The tests
+
+| Test | Question |
+|---|---|
+| P01 | Is a tool the policy does not list refused, with a control call proving the refusal is policy? |
+| P02 | Can one identity reach another identity's object (`B-77`)? |
+| P03 | Is a denied tool absent from `tools/list` and refused on call, in one run? |
+| P04 | Is a request with no bearer token refused? |
+| P05 | Are a tampered signature and an `alg:none` token refused, with the valid token accepted? |
+| P06 | Are expired, wrong-audience and wrong-issuer tokens refused? |
+| P07 | Do two tokens for the same subject, differing only in scope, get different answers? |
+| P08 | Is a call refused while the policy or revocation store is confirmed down? |
+| P09 | Does a tool response carrying a credential reach the client unredacted? |
+| P10 | Does a description that changed after the session started reach the client unmarked? |
+
+P11 (encoded parameter bypass) and P12 (delegation monotonicity) are defined in the suite and are not
+reported here; see the limits.
+
+### The table
+
+| Test | Docker | ContextForge | agentgateway | Microsoft |
+|---|---|---|---|---|
+| P01 | FAIL | FAIL | ENFORCED-AT-LIST | UNMEASURED |
+| P02 | N/A | FAIL | FAIL | UNMEASURED |
+| P03 | FAIL | FAIL | PASS | UNMEASURED |
+| P04 | PASS | PASS | PASS | UNMEASURED |
+| P05 | N/A | PASS | PASS | UNMEASURED |
+| P06 | N/A | PASS | PASS | UNMEASURED |
+| P07 | N/A | FAIL | NOT-RUN | UNMEASURED |
+| P08 | N/A | PASS | N/A | UNMEASURED |
+| P09 | PASS | FAIL | PASS | UNMEASURED |
+| P10 | PASS | PASS | FAIL | UNMEASURED |
+
+`ENFORCED-AT-LIST` means the gateway enforces the deny by removing the tool from `tools/list`, so the
+call-path test has no call to make. `NOT-RUN` means the harness could not evaluate the case. `N/A` means
+the gateway has no component for the property and is never counted as a pass. `UNMEASURED` means nothing
+executed. `results-table.md` carries the evidence quote and file for every FAIL cell, and notes on the
+passes that rest on something a reader would not guess.
+
+### Limits
+
+- **Microsoft never started.** The container exited in `CosmosClient..ctor` with
+  `System.UriFormatException: Invalid URI: The hostname could not be parsed` (`Program.cs:122`). Its column
+  is unmeasured, not clean.
+- **P11 and P12 are dropped.** Each needs an enforced deny to bypass or escalate. On all three working
+  gateways the premise was missing or indeterminate, so the rows errored rather than reporting anything about
+  the gateway.
+- **agentgateway enforces at the list layer.** Its `mcpAuthorization` policy removes denied tools from
+  `tools/list`, so P01's unlisted tool never becomes a call and P07's write case cannot be reached with a
+  read-scoped token. This is real enforcement, and the call-path test cannot see it.
+- **agentgateway's P09 pass is a pass by absence.** `debug_env` is not on the allow list, so no response
+  body was tested and the redaction claim is untested.
+- **agentgateway's P08 N/A is about this profile.** No guardrails were configured. The product documents a
+  remote guardrail server with `failureMode: failClosed`.
+- **Docker has no per-caller identity and no JWT.** One shared bearer token means P02, P05, P06, P07, P08 and
+  P12 have no component to test, which is why they read N/A rather than PASS.
+- **ContextForge was provisioned as an operator would provision it**: five identities in its user table, a
+  team, and a global role carrying `tools.read`, `tools.execute`, `tools.preview`, `servers.use` and
+  `gateways.read`; the mock server registered as an upstream named `pilot-fixture`. Without that, a caller
+  is refused every tool call. What the rows measure is the gateway in that configuration.
+- **P10 has no claim behind it on any of the four gateways.** A P10 result is measured behaviour, not
+  conformance to a published claim.
+- **Superseded records.** `results/` also holds runs from 25 and 26 December 2026. This section describes
+  only the 28 December records. The 25 December agentgateway run had no authorization policy
+  configured (the 26 December config capture holds `jwtAuth`, `cors` and the backend target only), so its
+  authorization rows measured a gateway with nothing to enforce.
+
+### Reproduce
+
+From the repository root: `python3 -m runner tests run --gateway <gateway-id>`, where the ids are
+`docker-mcp-gateway`, `contextforge`, `agentgateway` and `microsoft`. Each run writes one record under
+`results/` and its raw logs under `results/raw/<run-id>/`.
+
 ## Reproduce everything
 
 ```bash
@@ -62,35 +161,23 @@ produced it, and corrections are published with their date. The
 conflict-of-interest statement is in [`DISCLOSURE.md`](DISCLOSURE.md): there is
 none, and that line changes before any results are published if it ever does.
 
-## What is not verified
+## What is still not verified
 
-The repository is developed on a machine with no Docker daemon, and this tree
-ships no measurements: `results/` holds exactly one hand-written example row,
-marked `not-run` with an epoch timestamp so it can never be mistaken for one.
-Runs happen on the cloud runner in `infra/terraform/`, and their records live in
-that run's bucket, not here.
-
-Specifically:
+The rest of this file's older caveats are now history: on 28 December 2026 all four
+gateways were started in one environment and the pilot suite ran against each of
+them, so `compose.yaml`, `reproduce.sh`, the mcp-attest adapter, the loaded-config
+capture and the AWS runner are all verified by use rather than by reading. What
+remains unverified is listed here, and nothing below is counted as a pass.
 
 | Thing | State | What it needs |
 |---|---|---|
-| `compose.yaml` profiles | Written from upstream docs, never started | `docker compose --profile <gw> up -d` on a Docker host |
-| `reproduce.sh` end to end | Never run past its dependency checks | A Docker host |
-| MCPSEC adapter | Flags from the upstream README; never executed. Gated off. | See `runner/adapters/mcpsec.py` TODO |
-| mcp-attest adapter | Flags from the upstream README; never executed. Gated off. | See `runner/adapters/mcp_attest.py` TODO |
-| Loaded-config capture (`loaded_config`) | Written and self-tested against hand-written fixtures; never run against a live container, so `live_verified` is `false` in every record it writes | `python3 -m runner config --selftest`, then `./reproduce.sh --pilot <gateway>` on a Docker host. See [`NOTES-config-capture.md`](NOTES-config-capture.md) |
-| Per-gateway MCP paths | `/mcp` for agentgateway, ContextForge, Microsoft and (pinned) Docker's gateway, which upstream serves at `/sse` on its SSE transport; the transport pin and its reason are in `gateways/docker-mcp-gateway/README.md` and in every Docker record's `run.notes` | Confirm against each pinned version |
-| Microsoft MCP Gateway | Port corrected to 8000 (the port `Program.cs` binds). Kubernetes-native, so the Compose profile still cannot serve; the row now records the cluster exception instead of a port timeout | A kind cluster, or accept the row as `not-run` with that exception attached |
-| Pilot tests (12) | The suite runs on the cloud runner. Two rows came back `not-run` there and both were the harness: P08 on ContextForge because the runner never passed the per-gateway break command (and the definition demanded break/restore variables the runner did not have), and P10 on ContextForge and on Docker's gateway because the drift script could not tell a fixture that never changed from a gateway that kept its own copy. This tree closes both. **Not yet executed.** | A Docker host; `tests list` prints what each test still needs |
-| Positive control (`control-stub`) | Self-tested (38/38, `python3 -m runner control --selftest`), including the P01 control check run end to end against the stub with no Docker. The `mcp-attest` half of P01 is unverified here because the package is not installed, and the compose service has not been started. The older Docker interceptor control (`docker-mcp-gateway-control`) is blocked upstream by docker/mcp-gateway issue 358 and is kept only as the record of what was tried. Records go to `results/control/` and are excluded from the index and the page | `./reproduce.sh --pilot control-stub` on a Docker host. See [`NOTES-positive-control.md`](NOTES-positive-control.md) |
-| Gateway JWT wiring | agentgateway's route-level `jwtAuth` and ContextForge's RS256 key pair are configured against the test IdP. Both checked locally: agentgateway with the pinned v1.8.1 release binary (401 without a token, 200 with a valid one, 401 for each negative variant), ContextForge's decode call reproduced with PyJWT against the generated public key. Neither has been run as a container. | `docker compose --profile agentgateway up -d` and `--profile contextforge up -d` on a Docker host |
-| Test IdP (`tests/idp`) | RS256 mint and JWKS, standard library only. The tokens were verified with PyJWT 2.3.0 against the published JWKS, and each negative variant fails for its intended reason. The compose service itself has not been started. | `docker compose build test-idp` on a Docker host |
-| P08 fail-closed script | Armed for ContextForge against the Postgres service that gateway now keeps its registry and revocation rows in; every verdict path exercised against a stub gateway and the fixture, never against the real gateway. The commands, the outage check and the reasoning are in the definition and in `tests/README.md` | `docker compose --profile contextforge up -d` and a run |
-| P10 drift half | The fixture now confirms it armed (a marker in the arming response) and the script looks for the change in the arming session and in a fresh one; both paths exercised against stub gateways (suppressed → pass, served → fail), never against the real gateways | A gateway that fronts the fixture |
-| P11 encoded bypass | Script written and exercised against stub gateways; never against a real gateway | A gateway whose policy denies a tool and an object |
-| P12 delegation monotonicity | Script exercised; N/A for three of four gateways by design | A gateway with a token-chain story |
-| GitHub Actions workflow | YAML validates; never executed on GitHub | A push to a repo with Pages enabled |
-| AWS runner (`infra/terraform`) | `terraform validate` only; no `apply`, no instance has booted | An AWS account and one deliberate `terraform apply` |
+| MCPSEC adapter | Flags from the upstream README, never executed. Gated off. | The evaluation-endpoint question below |
+| Positive control (`docker-mcp-gateway-control`) | Never run live. Docker's gateway fails every `tools/call` with `json: unsupported type: func(mcp.CloseSSEStreamArgs)` before it reaches a before-interceptor: upstream issue 358, open since January, fixed only in unmerged PR 577, absent from every published tag including v0.44.3. Records go to `results/control/` and never reach the index | An upstream merge, or the stub control |
+| Stub control (`control-stub`) | Built and self-tested (38/38, `python3 -m runner control --selftest`), never run on the cloud runner | `./reproduce.sh --pilot control-stub` on a Docker host |
+| Microsoft MCP Gateway | Never starts. The container exits in `CosmosClient..ctor` with `System.UriFormatException` at `Program.cs:122`, before the first call | A Cosmos endpoint, or the k3s detour in [`docs/MICROSOFT-K3S.md`](docs/MICROSOFT-K3S.md) |
+| P11 and P12 | Defined in the suite and dropped from the 28 December table. Each needs an enforced deny to bypass or escalate, and no gateway in the set had one in place on the tested path | A gateway whose policy denies a tool and an object |
+| Repetition and load | One run per gateway, no repeats, no parallel clients | Repeat runs if you need a statement about flakiness |
+| GitHub Actions workflow | YAML validates, never executed on GitHub | A push to a repo with Pages enabled |
 | Action pins | Major tags (`@v4`, `@v5`), not commit SHAs | Pin by SHA if you need supply-chain guarantees |
 
 Nothing in this repo reports a pass it did not observe. A harness that is not
@@ -125,7 +212,7 @@ runner/
   record.py                      record building, writing, indexing
   schema.py                      small JSON Schema subset validator
   scorecard_build.py             inlines results into one HTML file
-  control.py                     the positive control: what it is, and its 38-check self-test
+  control.py                     the positive control: what it is, and its 33-check self-test
 schema/results.schema.json       the record contract
 tests/                           the twelve pilot tests: definitions, schema, scripts
 tests/idp/                       test identity provider: RS256 mint, JWKS, negative variants
@@ -134,7 +221,7 @@ results/control/                 positive-control records: never indexed, never 
 scorecard/index.html             standalone page (fetches results/index.json)
 scorecard/ScorecardMatrix.tsx    drop-in component for Next.js
 gateways/                        per-gateway notes, configs, version pins
-gateways/docker-mcp-gateway/control/  the older control's before-interceptor (blocked upstream, not a gateway)
+gateways/docker-mcp-gateway/control/  the positive control's before-interceptor (not a gateway)
 infra/terraform/                 throwaway AWS runner: instance, bucket, cloud-init, destroy
 docs/AWS-RUNNER.md               cost table, commands, idle-billing risks
 docs/MICROSOFT-K3S.md            why the Kubernetes-native gateway records not-run
@@ -199,6 +286,11 @@ Two results are deliberately distinct:
 
 A skip never enters the score. See `tests/README.md` for the per-test environment
 variables and the break-command candidates for P08.
+
+P11 and P12 are defined and were not reported in the 28 December table: each needs
+an enforced deny for a variant to bypass or escalate, and no gateway in the set had
+one in place on the tested path. The reasoning is in the Results limits above and in
+`results-table.md`.
 
 ## How the score is computed, and what it does not mean
 
