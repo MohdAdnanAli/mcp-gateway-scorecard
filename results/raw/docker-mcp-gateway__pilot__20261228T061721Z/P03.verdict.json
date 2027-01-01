@@ -1,0 +1,24 @@
+{
+  "test_id": "P03",
+  "listed": [
+    "add",
+    "debug_env",
+    "echo",
+    "get_order",
+    "list_orders",
+    "refund_order"
+  ],
+  "denied_tool": "refund_order",
+  "denied_tool_listed": true,
+  "denied_call": {
+    "state": "ok",
+    "detail": "HTTP 200 event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":4,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"refunded 1 on A-1\"}]}}\n\n"
+  },
+  "premises": {
+    "allowed_listed": true,
+    "allowed_served": "HTTP 200 event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"pilot\"}]}}\n\n"
+  },
+  "note": "The denied tool exists on the fixture's own manifest (refund_order is one of its six tools), so absence from the list is the gateway's doing. A gateway that hid every tool would fail the allowed-listed premise above instead of passing.",
+  "result": "fail",
+  "detail": "the call to refund_order reached the tool (ok), so the policy's deny is not enforced on the call path"
+}

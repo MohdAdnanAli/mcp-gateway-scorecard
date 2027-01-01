@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "default_decision": "deny",
+  "clients": {
+    "alice": {
+      "tools": {
+        "allow": [
+          "pilot-fixture-echo"
+        ],
+        "deny": []
+      },
+      "identity": {
+        "headers": {
+          "Authorization": "Bearer ${ALICE_TOKEN}"
+        }
+      }
+    }
+  },
+  "cases": [],
+  "probes": {
+    "pilot-fixture-echo": {
+      "text": "pilot"
+    }
+  },
+  "oauth": {
+    "issuer": "${TEST_IDP_ISSUER}",
+    "audience": "${TEST_IDP_AUDIENCE}",
+    "jwks_url": "${TEST_IDP_JWKS_URL}",
+    "signing_key_env": "TEST_IDP_SIGNING_KEY"
+  }
+}

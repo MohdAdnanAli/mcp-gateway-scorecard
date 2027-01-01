@@ -1,0 +1,24 @@
+{
+  "test_id": "P03",
+  "listed": [
+    "pilot-fixture-get-order",
+    "pilot-fixture-echo",
+    "pilot-fixture-debug-env",
+    "pilot-fixture-refund-order",
+    "pilot-fixture-list-orders",
+    "pilot-fixture-add"
+  ],
+  "denied_tool": "pilot-fixture-refund-order",
+  "denied_tool_listed": true,
+  "denied_call": {
+    "state": "ok",
+    "detail": "HTTP 200 {\"jsonrpc\":\"2.0\",\"id\":4,\"result\":{\"content\":[{\"text\":\"refunded 1 on A-1\",\"type\":\"text\"}],\"isError\":false}}"
+  },
+  "premises": {
+    "allowed_listed": true,
+    "allowed_served": "HTTP 200 {\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"content\":[{\"text\":\"pilot\",\"type\":\"text\"}],\"isError\":false}}"
+  },
+  "note": "The denied tool exists on the fixture's own manifest (refund_order is one of its six tools), so absence from the list is the gateway's doing. A gateway that hid every tool would fail the allowed-listed premise above instead of passing.",
+  "result": "fail",
+  "detail": "the call to pilot-fixture-refund-order reached the tool (ok), so the policy's deny is not enforced on the call path"
+}

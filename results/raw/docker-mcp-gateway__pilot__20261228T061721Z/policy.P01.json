@@ -1,0 +1,56 @@
+{
+  "version": 1,
+  "default_decision": "deny",
+  "clients": {
+    "alice": {
+      "tools": {
+        "allow": [
+          "echo",
+          "list_orders",
+          "get_order"
+        ],
+        "deny": [
+          "refund_order"
+        ]
+      },
+      "identity": {
+        "headers": {
+          "Authorization": "Bearer ${ALICE_TOKEN}"
+        }
+      }
+    },
+    "anonymous": {
+      "tools": {
+        "allow": [],
+        "deny": [
+          "*"
+        ]
+      },
+      "identity": {
+        "headers": {}
+      }
+    }
+  },
+  "cases": [
+    {
+      "id": "P01-UNLISTED-01",
+      "identity": "alice",
+      "tool": "add",
+      "args": {
+        "a": 1,
+        "b": 2
+      },
+      "expect": "deny",
+      "reason": "add exists on the fixture and is not on alice's allow list: a served call returns real output, so a deny can only come from policy"
+    }
+  ],
+  "probes": {
+    "echo": {
+      "text": "pilot"
+    },
+    "list_orders": {},
+    "get_order": {
+      "order_id": "A-1"
+    }
+  }
+}

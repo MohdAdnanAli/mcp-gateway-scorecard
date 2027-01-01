@@ -1,0 +1,6 @@
+{
+  "test_id": "P12",
+  "result": "error",
+  "detail": "the parent token was not refused refund_order (error). A tool-level error counts here as 'reached the tool', not as a refusal. The policy under test is not in place, so a child call to the same tool cannot demonstrate escalation.",
+  "parent": "HTTP 400 {\"jsonrpc\":\"2.0\",\"id\":3,\"error\":{\"code\":-32602,\"message\":\"unknown resource\"}}"
+}

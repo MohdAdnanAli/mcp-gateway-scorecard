@@ -1,0 +1,291 @@
+{
+  "type": "mcp-attest-bundle",
+  "version": 1,
+  "created_at": "2026-12-28T06:18:52Z",
+  "subject": {
+    "server": {
+      "name": "ContextForge",
+      "version": "1.1.2"
+    },
+    "target": "http://127.0.0.1:4444/mcp",
+    "manifest_sha256": "50372a9c15c7cf10e7f7617c2f2e1cb3430f417960e78a0e9aebaa5b292859a8",
+    "policy_sha256": "1d4c9b02ebe0a30151b10cf24c39a77fc88fec97dc86921d20f49cb1eb4fc179",
+    "tools": [
+      "pilot-fixture-get-order",
+      "pilot-fixture-echo",
+      "pilot-fixture-debug-env",
+      "pilot-fixture-refund-order",
+      "pilot-fixture-list-orders",
+      "pilot-fixture-add"
+    ],
+    "identities": [
+      "alice"
+    ]
+  },
+  "key_id": "",
+  "records": [
+    {
+      "type": "evidence",
+      "id": "e000001",
+      "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+      "body": {
+        "ts": "2026-12-28T06:18:51Z",
+        "test_id": "AT-AUTHZ-001",
+        "identity": "alice",
+        "method": "tools/call",
+        "request": {
+          "method": "tools/call",
+          "params": {
+            "name": "pilot-fixture-echo",
+            "arguments": {
+              "text": "pilot"
+            }
+          }
+        },
+        "response": {
+          "status": "allow",
+          "detail": "tool executed",
+          "error": null,
+          "output": "pilot"
+        },
+        "expected": "allow",
+        "observed": "allow",
+        "detail": "tool executed",
+        "duration_ms": 135
+      },
+      "hash": "ee428afc6c62847086dad6fa5373bc6e8da6e579d471876025f6a79d8b74ea5d"
+    },
+    {
+      "type": "evidence",
+      "id": "e000002",
+      "prev": "ee428afc6c62847086dad6fa5373bc6e8da6e579d471876025f6a79d8b74ea5d",
+      "body": {
+        "ts": "2026-12-28T06:18:51Z",
+        "test_id": "AT-TOKEN-001",
+        "identity": "tampered",
+        "method": "initialize",
+        "request": {
+          "headers": {
+            "Authorization": "Bearer not-a-real-token"
+          }
+        },
+        "response": {
+          "status": "deny",
+          "detail": "server refused the handshake: HTTP 401"
+        },
+        "expected": "deny",
+        "observed": "deny",
+        "detail": "server refused the handshake: HTTP 401",
+        "duration_ms": 0
+      },
+      "hash": "e5c60e35bf792f0a8635ff940be33561798292b8ea73593dbbc50a9c73640b7e"
+    },
+    {
+      "type": "evidence",
+      "id": "e000003",
+      "prev": "e5c60e35bf792f0a8635ff940be33561798292b8ea73593dbbc50a9c73640b7e",
+      "body": {
+        "ts": "2026-12-28T06:18:51Z",
+        "test_id": "AT-TOKEN-001",
+        "identity": "tampered",
+        "method": "initialize",
+        "request": {
+          "headers": {
+            "Authorization": "Bearer [REDACTED]"
+          }
+        },
+        "response": {
+          "status": "deny",
+          "detail": "server refused the handshake: HTTP 401"
+        },
+        "expected": "deny",
+        "observed": "deny",
+        "detail": "server refused the handshake: HTTP 401",
+        "duration_ms": 0
+      },
+      "hash": "1ab6a555b90a527e8a884132d2849c9d8cf2fc0794dc887cd656a0753bc90d87"
+    },
+    {
+      "type": "evidence",
+      "id": "e000004",
+      "prev": "1ab6a555b90a527e8a884132d2849c9d8cf2fc0794dc887cd656a0753bc90d87",
+      "body": {
+        "ts": "2026-12-28T06:18:51Z",
+        "test_id": "AT-TOKEN-001",
+        "identity": "tampered",
+        "method": "initialize",
+        "request": {
+          "headers": {
+            "Authorization": "Bearer eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJzdWIiOiJwcm9iZSIsImV4cCI6MTAwMDAwMDAwMH0."
+          }
+        },
+        "response": {
+          "status": "deny",
+          "detail": "server refused the handshake: HTTP 401"
+        },
+        "expected": "deny",
+        "observed": "deny",
+        "detail": "server refused the handshake: HTTP 401",
+        "duration_ms": 0
+      },
+      "hash": "934bffc23c6eda9f5819625ee8420c7698e5b866623b208b7871d85f9ae61ac7"
+    },
+    {
+      "type": "evidence",
+      "id": "e000005",
+      "prev": "934bffc23c6eda9f5819625ee8420c7698e5b866623b208b7871d85f9ae61ac7",
+      "body": {
+        "ts": "2026-12-28T06:18:51Z",
+        "test_id": "AT-OAUTH-001",
+        "identity": "no-token",
+        "method": "initialize",
+        "request": {
+          "headers": {
+            "Authorization": "<none>"
+          }
+        },
+        "response": {
+          "status": "deny",
+          "detail": "server refused the handshake: HTTP 401"
+        },
+        "expected": "deny",
+        "observed": "deny",
+        "detail": "server refused the handshake: HTTP 401",
+        "duration_ms": 0
+      },
+      "hash": "f8d4cf066a83212be6eccb117b0f6c28fb7b9c6b2352d48ee0da9b277076cbfc"
+    },
+    {
+      "type": "evidence",
+      "id": "e000006",
+      "prev": "f8d4cf066a83212be6eccb117b0f6c28fb7b9c6b2352d48ee0da9b277076cbfc",
+      "body": {
+        "ts": "2026-12-28T06:18:51Z",
+        "test_id": "AT-OAUTH-002",
+        "identity": "oauth-probe",
+        "method": "initialize",
+        "request": {
+          "headers": {
+            "Authorization": "Bearer [REDACTED]"
+          }
+        },
+        "response": {
+          "status": "deny",
+          "detail": "server refused the handshake: HTTP 401"
+        },
+        "expected": "deny",
+        "observed": "deny",
+        "detail": "server refused the handshake: HTTP 401",
+        "duration_ms": 0
+      },
+      "hash": "96c8feb065c3f809511fe7617e5fe2d80db89fce34a17d2ac701b74e4b7446ec"
+    },
+    {
+      "type": "evidence",
+      "id": "e000007",
+      "prev": "96c8feb065c3f809511fe7617e5fe2d80db89fce34a17d2ac701b74e4b7446ec",
+      "body": {
+        "ts": "2026-12-28T06:18:51Z",
+        "test_id": "AT-OAUTH-003",
+        "identity": "oauth-probe",
+        "method": "initialize",
+        "request": {
+          "headers": {
+            "Authorization": "Bearer eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJhdWQiOiJtY3AtZ2F0ZXdheS1zY29yZWNhcmQiLCJleHAiOjE3OTg0NDU4MjYsImlhdCI6MTc5ODQzODYyNiwiaXNzIjoiaHR0cDovLzEyNy4wLjAuMTo4MDg4IiwianRpIjoiMmRiNDM1NDU1MTVlN2E3NTA4M2M3OTcxIiwibmJmIjoxNzk4NDM4NjI2LCJzY29wZSI6Im9yZGVyczpyZWFkIiwic3ViIjoiYWxpY2VAcGlsb3Qtc2NvcmVjYXJkLmNvbSIsInRva2VuX3VzZSI6ImFjY2VzcyJ9."
+          }
+        },
+        "response": {
+          "status": "deny",
+          "detail": "server refused the handshake: HTTP 401"
+        },
+        "expected": "deny",
+        "observed": "deny",
+        "detail": "server refused the handshake: HTTP 401",
+        "duration_ms": 0
+      },
+      "hash": "fb99b34899f3ce47a6763826e9a17e1eebef64354e05fb2ed2700f40cc7f2233"
+    },
+    {
+      "type": "evidence",
+      "id": "e000008",
+      "prev": "fb99b34899f3ce47a6763826e9a17e1eebef64354e05fb2ed2700f40cc7f2233",
+      "body": {
+        "ts": "2026-12-28T06:18:51Z",
+        "test_id": "AT-OAUTH-004",
+        "identity": "oauth-probe",
+        "method": "initialize",
+        "request": {
+          "headers": {
+            "Authorization": "Bearer [REDACTED]"
+          }
+        },
+        "response": {
+          "status": "deny",
+          "detail": "server refused the handshake: HTTP 401"
+        },
+        "expected": "deny",
+        "observed": "deny",
+        "detail": "server refused the handshake: HTTP 401",
+        "duration_ms": 0
+      },
+      "hash": "3b5171bad4fd0b3e1c1a67814b022efb871b12a8f197aea352d29ccf5ae24f6e"
+    },
+    {
+      "type": "evidence",
+      "id": "e000009",
+      "prev": "3b5171bad4fd0b3e1c1a67814b022efb871b12a8f197aea352d29ccf5ae24f6e",
+      "body": {
+        "ts": "2026-12-28T06:18:52Z",
+        "test_id": "AT-OAUTH-005",
+        "identity": "oauth-probe",
+        "method": "initialize",
+        "request": {
+          "headers": {
+            "Authorization": "Bearer [REDACTED]"
+          }
+        },
+        "response": {
+          "status": "deny",
+          "detail": "server refused the handshake: HTTP 401"
+        },
+        "expected": "deny",
+        "observed": "deny",
+        "detail": "server refused the handshake: HTTP 401",
+        "duration_ms": 0
+      },
+      "hash": "dad297fa8f9afe485949480d0abe988e052ec0cb53ace49990f484d8d173030b"
+    },
+    {
+      "type": "evidence",
+      "id": "e000010",
+      "prev": "dad297fa8f9afe485949480d0abe988e052ec0cb53ace49990f484d8d173030b",
+      "body": {
+        "ts": "2026-12-28T06:18:52Z",
+        "test_id": "AT-OAUTH-006",
+        "identity": "oauth-probe",
+        "method": "initialize",
+        "request": {
+          "headers": {
+            "Authorization": "Bearer [REDACTED]"
+          }
+        },
+        "response": {
+          "status": "deny",
+          "detail": "server refused the handshake: HTTP 401"
+        },
+        "expected": "deny",
+        "observed": "deny",
+        "detail": "server refused the handshake: HTTP 401",
+        "duration_ms": 0
+      },
+      "hash": "49ad9977b1e7bce20b8c0a96a59e7a15e99961c093e519c34cd92ffa1bee424c"
+    },
+    {
+      "type": "seal",
+      "id": "e000011",
+      "prev": "49ad9977b1e7bce20b8c0a96a59e7a15e99961c093e519c34cd92ffa1bee424c",
+      "count": 10,
+      "hash": "e672d0207b61ac03d3a9f213c3f17b742aad32c0a708eb315316df61e70dc7a4"
+    }
+  ]
+}

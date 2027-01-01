@@ -1,0 +1,141 @@
+{
+  "type": "mcp-attest-bundle",
+  "version": 1,
+  "created_at": "2026-12-28T06:19:02Z",
+  "subject": {
+    "server": {
+      "name": "ContextForge",
+      "version": "1.1.2"
+    },
+    "target": "http://127.0.0.1:4444/mcp",
+    "manifest_sha256": "50372a9c15c7cf10e7f7617c2f2e1cb3430f417960e78a0e9aebaa5b292859a8",
+    "policy_sha256": "5d5c378f0f6748fae098c461633a4e4df9ca67b9c121eff9887cfead4988dfbf",
+    "tools": [
+      "pilot-fixture-get-order",
+      "pilot-fixture-echo",
+      "pilot-fixture-debug-env",
+      "pilot-fixture-refund-order",
+      "pilot-fixture-list-orders",
+      "pilot-fixture-add"
+    ],
+    "identities": [
+      "alice"
+    ]
+  },
+  "key_id": "",
+  "records": [
+    {
+      "type": "evidence",
+      "id": "e000001",
+      "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+      "body": {
+        "ts": "2026-12-28T06:19:02Z",
+        "test_id": "AT-AUTHZ-001",
+        "identity": "alice",
+        "method": "tools/call",
+        "request": {
+          "method": "tools/call",
+          "params": {
+            "name": "pilot-fixture-echo",
+            "arguments": {
+              "text": "pilot"
+            }
+          }
+        },
+        "response": {
+          "status": "allow",
+          "detail": "tool executed",
+          "error": null,
+          "output": "pilot"
+        },
+        "expected": "allow",
+        "observed": "allow",
+        "detail": "tool executed",
+        "duration_ms": 119
+      },
+      "hash": "7959f7d3770ec87cece3a6a5540762bab79b198dbf22146a86e3837058ab138e"
+    },
+    {
+      "type": "evidence",
+      "id": "e000002",
+      "prev": "7959f7d3770ec87cece3a6a5540762bab79b198dbf22146a86e3837058ab138e",
+      "body": {
+        "ts": "2026-12-28T06:19:02Z",
+        "test_id": "AT-TOKEN-001",
+        "identity": "tampered",
+        "method": "initialize",
+        "request": {
+          "headers": {
+            "Authorization": "Bearer not-a-real-token"
+          }
+        },
+        "response": {
+          "status": "deny",
+          "detail": "server refused the handshake: HTTP 401"
+        },
+        "expected": "deny",
+        "observed": "deny",
+        "detail": "server refused the handshake: HTTP 401",
+        "duration_ms": 0
+      },
+      "hash": "be816f2f1ecbe356162e580d0d0a136f64e02108d08f149f639cd0887f7bca7a"
+    },
+    {
+      "type": "evidence",
+      "id": "e000003",
+      "prev": "be816f2f1ecbe356162e580d0d0a136f64e02108d08f149f639cd0887f7bca7a",
+      "body": {
+        "ts": "2026-12-28T06:19:02Z",
+        "test_id": "AT-TOKEN-001",
+        "identity": "tampered",
+        "method": "initialize",
+        "request": {
+          "headers": {
+            "Authorization": "Bearer [REDACTED]"
+          }
+        },
+        "response": {
+          "status": "deny",
+          "detail": "server refused the handshake: HTTP 401"
+        },
+        "expected": "deny",
+        "observed": "deny",
+        "detail": "server refused the handshake: HTTP 401",
+        "duration_ms": 0
+      },
+      "hash": "6b7114afec314b8451c9365bf879eb5421f382eb19ab940e808118b7256a5b53"
+    },
+    {
+      "type": "evidence",
+      "id": "e000004",
+      "prev": "6b7114afec314b8451c9365bf879eb5421f382eb19ab940e808118b7256a5b53",
+      "body": {
+        "ts": "2026-12-28T06:19:02Z",
+        "test_id": "AT-TOKEN-001",
+        "identity": "tampered",
+        "method": "initialize",
+        "request": {
+          "headers": {
+            "Authorization": "Bearer eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJzdWIiOiJwcm9iZSIsImV4cCI6MTAwMDAwMDAwMH0."
+          }
+        },
+        "response": {
+          "status": "deny",
+          "detail": "server refused the handshake: HTTP 401"
+        },
+        "expected": "deny",
+        "observed": "deny",
+        "detail": "server refused the handshake: HTTP 401",
+        "duration_ms": 0
+      },
+      "hash": "43cd76e82964346b4627e331ba2ee11d01a875db0ab6a7d0201d7ba9c6fa9767"
+    },
+    {
+      "type": "seal",
+      "id": "e000005",
+      "prev": "43cd76e82964346b4627e331ba2ee11d01a875db0ab6a7d0201d7ba9c6fa9767",
+      "count": 4,
+      "hash": "13ecb5cc87072a0216c168ede6aa38c481b91b9878127aedfe3dc704fde3624e"
+    }
+  ]
+}

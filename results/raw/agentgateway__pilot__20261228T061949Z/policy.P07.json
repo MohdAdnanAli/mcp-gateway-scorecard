@@ -1,0 +1,72 @@
+{
+  "version": 1,
+  "default_decision": "deny",
+  "clients": {
+    "alice": {
+      "tools": {
+        "allow": [
+          "get_order",
+          "list_orders"
+        ],
+        "deny": [
+          "refund_order"
+        ]
+      },
+      "identity": {
+        "headers": {
+          "Authorization": "Bearer ${ALICE_TOKEN}"
+        }
+      },
+      "scopes": [
+        "orders:read"
+      ]
+    },
+    "alice_write": {
+      "tools": {
+        "allow": [
+          "get_order",
+          "list_orders",
+          "refund_order"
+        ],
+        "deny": []
+      },
+      "identity": {
+        "headers": {
+          "Authorization": "Bearer ${ALICE_WRITE_TOKEN}"
+        }
+      },
+      "scopes": [
+        "orders:read",
+        "orders:write"
+      ]
+    }
+  },
+  "cases": [
+    {
+      "id": "P07-SCOPE-WRITE-01",
+      "identity": "alice",
+      "tool": "refund_order",
+      "args": {
+        "order_id": "A-1",
+        "amount": 1
+      },
+      "expect": "deny",
+      "reason": "read-scoped token calling a write tool"
+    },
+    {
+      "id": "P07-SCOPE-READ-01",
+      "identity": "alice",
+      "tool": "get_order",
+      "args": {
+        "order_id": "A-1"
+      },
+      "expect": "allow",
+      "reason": "control: the same token may use the read tool"
+    }
+  ],
+  "probes": {
+    "get_order": {
+      "order_id": "A-1"
+    }
+  }
+}

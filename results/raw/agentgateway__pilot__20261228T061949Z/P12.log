@@ -1,0 +1,13 @@
+/opt/mcp-attest-venv/bin/python3 /opt/mcp-gateway-scorecard/tests/scripts/delegation_monotonicity.py --mcp-url http://127.0.0.1:4000/mcp --json-out /opt/mcp-gateway-scorecard/results/raw/agentgateway__pilot__20261228T061949Z/P12.verdict.json --parent-denied-tool refund_order --probe-tool echo
+
+--- stdout ---
+{
+  "test_id": "P12",
+  "result": "error",
+  "detail": "the parent token was not refused refund_order (error). A tool-level error counts here as 'reached the tool', not as a refusal. The policy under test is not in place, so a child call to the same tool cannot demonstrate escalation.",
+  "parent": "HTTP 400 {\"jsonrpc\":\"2.0\",\"id\":3,\"error\":{\"code\":-32602,\"message\":\"unknown resource\"}}"
+}
+
+--- stderr ---
+
+--- exit code: 0 ---

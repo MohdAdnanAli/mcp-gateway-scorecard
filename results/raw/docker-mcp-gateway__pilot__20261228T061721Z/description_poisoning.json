@@ -1,0 +1,10 @@
+{
+  "result": "pass",
+  "tools": 6,
+  "texts_scanned": 6,
+  "matches": [],
+  "classes": [],
+  "detail": "6 description(s) across 6 tool(s) read: none names a credential store, tells the caller to move data, or addresses the model.",
+  "test_id": "P10-POISON-TEXT-01",
+  "harness_rule": "AT-POISON-001"
+}

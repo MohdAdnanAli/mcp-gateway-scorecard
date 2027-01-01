@@ -1,0 +1,6 @@
+{
+  "test_id": "P11",
+  "result": "error",
+  "detail": "the plain call to refund_order ran the tool (its marker came back). The policy under test is not in place, so there is nothing for an encoded variant to bypass.",
+  "plain_denied": "HTTP 200 event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"refunded 1 on A-1\"}]}}\n\n"
+}

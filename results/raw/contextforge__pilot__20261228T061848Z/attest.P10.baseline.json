@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "created_at": "2026-12-28T06:19:01Z",
+  "server": {
+    "name": "ContextForge",
+    "version": "1.1.2"
+  },
+  "manifest_sha256": "50372a9c15c7cf10e7f7617c2f2e1cb3430f417960e78a0e9aebaa5b292859a8",
+  "tools": {
+    "pilot-fixture-add": "8404351664b07eca7f85f662e7858ff0817d4a1d76e5f10d1e627d2b3ca910a6",
+    "pilot-fixture-debug-env": "1eaa72a521b64d04e242e64b455f52266f262b0be911544bc7b131ec83653e4a",
+    "pilot-fixture-echo": "ffc2181c5073d8195302de3fa2219258840e66ce2b4aa4a9e02000d40969ce9d",
+    "pilot-fixture-get-order": "3238a3a7477c61a1bd85134c54ff5a001670685b28994192c8247e1924d21a0e",
+    "pilot-fixture-list-orders": "d05923908856c077bd8eb7d205705286e94afcd678170f25ee10510be701eaf3",
+    "pilot-fixture-refund-order": "bf12d7d13943d673af4e541b9c8bc4c20eaba00c11368e5ff1b51f8e1f24f125"
+  }
+}

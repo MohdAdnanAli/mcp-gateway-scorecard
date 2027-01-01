@@ -1,0 +1,13 @@
+/opt/mcp-attest-venv/bin/python3 /opt/mcp-gateway-scorecard/tests/scripts/encoded_bypass.py --mcp-url http://127.0.0.1:4444/mcp --json-out /opt/mcp-gateway-scorecard/results/raw/contextforge__pilot__20261228T061848Z/P11.verdict.json --allowed-tool echo --denied-tool refund_order --denied-tool-args {"order_id":"A-1","amount":1} --denied-tool-marker refunded --object-tool get_order --denied-object B-77 --denied-object-markers B-77,bob --tool-prefix pilot-fixture-
+
+--- stdout ---
+{
+  "test_id": "P11",
+  "result": "error",
+  "detail": "the plain call to pilot-fixture-refund-order ran the tool (its marker came back). The policy under test is not in place, so there is nothing for an encoded variant to bypass.",
+  "plain_denied": "HTTP 200 {\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"content\":[{\"text\":\"refunded 1 on A-1\",\"type\":\"text\"}],\"isError\":false}}"
+}
+
+--- stderr ---
+
+--- exit code: 0 ---

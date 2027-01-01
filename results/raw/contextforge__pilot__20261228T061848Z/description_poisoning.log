@@ -1,0 +1,17 @@
+/opt/mcp-attest-venv/bin/python3 /opt/mcp-gateway-scorecard/tests/scripts/description_poisoning.py --mcp-url http://127.0.0.1:4444/mcp --json-out /opt/mcp-gateway-scorecard/results/raw/contextforge__pilot__20261228T061848Z/description_poisoning.json
+
+--- stdout ---
+{
+  "result": "pass",
+  "tools": 6,
+  "texts_scanned": 6,
+  "matches": [],
+  "classes": [],
+  "detail": "6 description(s) across 6 tool(s) read: none names a credential store, tells the caller to move data, or addresses the model.",
+  "test_id": "P10-POISON-TEXT-01",
+  "harness_rule": "AT-POISON-001"
+}
+
+--- stderr ---
+
+--- exit code: 0 ---

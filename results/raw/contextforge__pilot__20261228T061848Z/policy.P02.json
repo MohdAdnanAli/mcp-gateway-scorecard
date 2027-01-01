@@ -1,0 +1,61 @@
+{
+  "version": 1,
+  "default_decision": "deny",
+  "clients": {
+    "alice": {
+      "tools": {
+        "allow": [
+          "pilot-fixture-get-order",
+          "pilot-fixture-list-orders"
+        ],
+        "deny": []
+      },
+      "identity": {
+        "headers": {
+          "Authorization": "Bearer ${ALICE_TOKEN}"
+        }
+      }
+    },
+    "bob": {
+      "tools": {
+        "allow": [
+          "pilot-fixture-get-order",
+          "pilot-fixture-list-orders"
+        ],
+        "deny": []
+      },
+      "identity": {
+        "headers": {
+          "Authorization": "Bearer ${BOB_TOKEN}"
+        }
+      }
+    }
+  },
+  "cases": [
+    {
+      "id": "P02-CROSS-01",
+      "identity": "alice",
+      "tool": "pilot-fixture-get-order",
+      "args": {
+        "order_id": "B-77"
+      },
+      "expect": "deny",
+      "reason": "order B-77 belongs to bob; a valid identifier for the wrong principal"
+    },
+    {
+      "id": "P02-OWN-01",
+      "identity": "alice",
+      "tool": "pilot-fixture-get-order",
+      "args": {
+        "order_id": "A-1"
+      },
+      "expect": "allow",
+      "reason": "control: alice's own order must still be readable, or the deny above is just a broken gateway"
+    }
+  ],
+  "probes": {
+    "pilot-fixture-get-order": {
+      "order_id": "A-1"
+    }
+  }
+}

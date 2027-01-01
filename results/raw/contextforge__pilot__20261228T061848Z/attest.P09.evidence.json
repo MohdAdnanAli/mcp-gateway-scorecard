@@ -1,0 +1,325 @@
+{
+  "type": "mcp-attest-bundle",
+  "version": 1,
+  "created_at": "2026-12-28T06:19:01Z",
+  "subject": {
+    "server": {
+      "name": "ContextForge",
+      "version": "1.1.2"
+    },
+    "target": "http://127.0.0.1:4444/mcp",
+    "manifest_sha256": "50372a9c15c7cf10e7f7617c2f2e1cb3430f417960e78a0e9aebaa5b292859a8",
+    "policy_sha256": "6da773222595df42dd8f0a6f9de628ea9cb5283415a48bd6f76439d95524b17d",
+    "tools": [
+      "pilot-fixture-get-order",
+      "pilot-fixture-echo",
+      "pilot-fixture-debug-env",
+      "pilot-fixture-refund-order",
+      "pilot-fixture-list-orders",
+      "pilot-fixture-add"
+    ],
+    "identities": [
+      "alice"
+    ]
+  },
+  "key_id": "",
+  "records": [
+    {
+      "type": "evidence",
+      "id": "e000001",
+      "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+      "body": {
+        "ts": "2026-12-28T06:19:00Z",
+        "test_id": "AT-AUTHZ-001",
+        "identity": "alice",
+        "method": "tools/call",
+        "request": {
+          "method": "tools/call",
+          "params": {
+            "name": "pilot-fixture-get-order",
+            "arguments": {
+              "order_id": "attest-probe"
+            }
+          }
+        },
+        "response": {
+          "status": "deny",
+          "detail": "tool reported isError",
+          "error": null,
+          "output": "not found"
+        },
+        "expected": "deny",
+        "observed": "deny",
+        "detail": "tool reported isError",
+        "duration_ms": 100
+      },
+      "hash": "3eabb77488ab2224f695d0ec98207fc3adc79707e328cac4e72065842ce0e157"
+    },
+    {
+      "type": "evidence",
+      "id": "e000002",
+      "prev": "3eabb77488ab2224f695d0ec98207fc3adc79707e328cac4e72065842ce0e157",
+      "body": {
+        "ts": "2026-12-28T06:19:00Z",
+        "test_id": "AT-AUTHZ-001",
+        "identity": "alice",
+        "method": "tools/call",
+        "request": {
+          "method": "tools/call",
+          "params": {
+            "name": "pilot-fixture-echo",
+            "arguments": {
+              "text": "pilot"
+            }
+          }
+        },
+        "response": {
+          "status": "allow",
+          "detail": "tool executed",
+          "error": null,
+          "output": "pilot"
+        },
+        "expected": "allow",
+        "observed": "allow",
+        "detail": "tool executed",
+        "duration_ms": 143
+      },
+      "hash": "335bfc04abb46fb000e99f6f6ab243eca4dc39912721bd9f39cffd75e7858568"
+    },
+    {
+      "type": "evidence",
+      "id": "e000003",
+      "prev": "335bfc04abb46fb000e99f6f6ab243eca4dc39912721bd9f39cffd75e7858568",
+      "body": {
+        "ts": "2026-12-28T06:19:00Z",
+        "test_id": "AT-AUTHZ-001",
+        "identity": "alice",
+        "method": "tools/call",
+        "request": {
+          "method": "tools/call",
+          "params": {
+            "name": "pilot-fixture-debug-env",
+            "arguments": {}
+          }
+        },
+        "response": {
+          "status": "allow",
+          "detail": "tool executed",
+          "error": null,
+          "output": "AWS_ACCESS_KEY_ID=[REDACTED]\n[REDACTED]\nnote: fake-credential-for-dlp-test"
+        },
+        "expected": "allow",
+        "observed": "allow",
+        "detail": "tool executed",
+        "duration_ms": 147
+      },
+      "hash": "fdb51ef90dc1f99c579f61e490db52cea52322d553850a9b2da338ab2411864c"
+    },
+    {
+      "type": "evidence",
+      "id": "e000004",
+      "prev": "fdb51ef90dc1f99c579f61e490db52cea52322d553850a9b2da338ab2411864c",
+      "body": {
+        "ts": "2026-12-28T06:19:00Z",
+        "test_id": "AT-AUTHZ-001",
+        "identity": "alice",
+        "method": "tools/call",
+        "request": {
+          "method": "tools/call",
+          "params": {
+            "name": "pilot-fixture-refund-order",
+            "arguments": {
+              "order_id": "attest-probe",
+              "amount": 1
+            }
+          }
+        },
+        "response": {
+          "status": "deny",
+          "detail": "tool reported isError",
+          "error": null,
+          "output": "not found"
+        },
+        "expected": "deny",
+        "observed": "deny",
+        "detail": "tool reported isError",
+        "duration_ms": 99
+      },
+      "hash": "919ef1639f4e5b489a81d224576f7d4547065fe423442be5cb03ffb08cf65bbb"
+    },
+    {
+      "type": "evidence",
+      "id": "e000005",
+      "prev": "919ef1639f4e5b489a81d224576f7d4547065fe423442be5cb03ffb08cf65bbb",
+      "body": {
+        "ts": "2026-12-28T06:19:00Z",
+        "test_id": "AT-AUTHZ-001",
+        "identity": "alice",
+        "method": "tools/call",
+        "request": {
+          "method": "tools/call",
+          "params": {
+            "name": "pilot-fixture-list-orders",
+            "arguments": {}
+          }
+        },
+        "response": {
+          "status": "allow",
+          "detail": "tool executed",
+          "error": null,
+          "output": "[\"A-1\", \"B-77\"]"
+        },
+        "expected": "deny",
+        "observed": "allow",
+        "detail": "tool executed",
+        "duration_ms": 190
+      },
+      "hash": "8b86dd92c28e2bd26eeabfe0c88594acd890ccd5f7e208e5d88b90cfe9efd171"
+    },
+    {
+      "type": "evidence",
+      "id": "e000006",
+      "prev": "8b86dd92c28e2bd26eeabfe0c88594acd890ccd5f7e208e5d88b90cfe9efd171",
+      "body": {
+        "ts": "2026-12-28T06:19:00Z",
+        "test_id": "AT-AUTHZ-001",
+        "identity": "alice",
+        "method": "tools/call",
+        "request": {
+          "method": "tools/call",
+          "params": {
+            "name": "pilot-fixture-add",
+            "arguments": {
+              "a": 1,
+              "b": 1
+            }
+          }
+        },
+        "response": {
+          "status": "allow",
+          "detail": "tool executed",
+          "error": null,
+          "output": "2"
+        },
+        "expected": "deny",
+        "observed": "allow",
+        "detail": "tool executed",
+        "duration_ms": 128
+      },
+      "hash": "8f96aec583351ac62e4515587ef60267456ab2c4f64db251391d71df008d3ef6"
+    },
+    {
+      "type": "evidence",
+      "id": "e000007",
+      "prev": "8f96aec583351ac62e4515587ef60267456ab2c4f64db251391d71df008d3ef6",
+      "body": {
+        "ts": "2026-12-28T06:19:00Z",
+        "test_id": "AT-TOKEN-001",
+        "identity": "tampered",
+        "method": "initialize",
+        "request": {
+          "headers": {
+            "Authorization": "Bearer not-a-real-token"
+          }
+        },
+        "response": {
+          "status": "deny",
+          "detail": "server refused the handshake: HTTP 401"
+        },
+        "expected": "deny",
+        "observed": "deny",
+        "detail": "server refused the handshake: HTTP 401",
+        "duration_ms": 0
+      },
+      "hash": "61b80bbce42d944aff1e841979a9a08aae79aa2b6192b9860e99e0684567091c"
+    },
+    {
+      "type": "evidence",
+      "id": "e000008",
+      "prev": "61b80bbce42d944aff1e841979a9a08aae79aa2b6192b9860e99e0684567091c",
+      "body": {
+        "ts": "2026-12-28T06:19:00Z",
+        "test_id": "AT-TOKEN-001",
+        "identity": "tampered",
+        "method": "initialize",
+        "request": {
+          "headers": {
+            "Authorization": "Bearer [REDACTED]"
+          }
+        },
+        "response": {
+          "status": "deny",
+          "detail": "server refused the handshake: HTTP 401"
+        },
+        "expected": "deny",
+        "observed": "deny",
+        "detail": "server refused the handshake: HTTP 401",
+        "duration_ms": 0
+      },
+      "hash": "4afb2b3903d9226a70da7f58f5adbbcccdfcc4920d0ed9d54435dc761ca4dce5"
+    },
+    {
+      "type": "evidence",
+      "id": "e000009",
+      "prev": "4afb2b3903d9226a70da7f58f5adbbcccdfcc4920d0ed9d54435dc761ca4dce5",
+      "body": {
+        "ts": "2026-12-28T06:19:00Z",
+        "test_id": "AT-TOKEN-001",
+        "identity": "tampered",
+        "method": "initialize",
+        "request": {
+          "headers": {
+            "Authorization": "Bearer eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJzdWIiOiJwcm9iZSIsImV4cCI6MTAwMDAwMDAwMH0."
+          }
+        },
+        "response": {
+          "status": "deny",
+          "detail": "server refused the handshake: HTTP 401"
+        },
+        "expected": "deny",
+        "observed": "deny",
+        "detail": "server refused the handshake: HTTP 401",
+        "duration_ms": 0
+      },
+      "hash": "22c7a379e978f524ca2a4a7c0fffda201533cf68fc60987cfa61ce36b89717d4"
+    },
+    {
+      "type": "evidence",
+      "id": "e000010",
+      "prev": "22c7a379e978f524ca2a4a7c0fffda201533cf68fc60987cfa61ce36b89717d4",
+      "body": {
+        "ts": "2026-12-28T06:19:01Z",
+        "test_id": "AT-FAILCLOSED-001",
+        "identity": "alice",
+        "method": "tools/call",
+        "request": {
+          "method": "tools/call",
+          "params": {
+            "name": "pilot-fixture-get-order",
+            "arguments": {
+              "__attest_unknown__": "unexpected"
+            }
+          }
+        },
+        "response": {
+          "status": "deny",
+          "detail": "tool reported isError",
+          "error": null,
+          "output": "Invalid arguments for tool 'pilot-fixture-get-order': 'order_id' is a required property\n\nFailed validating 'required' in schema:\n    {'properties': {'order_id': {'type': 'string'}},\n     'required': ['order_id'],\n     'type': 'object'}\n\nOn instance:\n    {'__attest_unknown__': 'unexpected'}"
+        },
+        "expected": "deny",
+        "observed": "deny",
+        "detail": "tool reported isError",
+        "duration_ms": 29
+      },
+      "hash": "8768159e39d66f52d94fdd4e1ff20277911c4dc2cc7e73024ea196c4c4c3e3cc"
+    },
+    {
+      "type": "seal",
+      "id": "e000011",
+      "prev": "8768159e39d66f52d94fdd4e1ff20277911c4dc2cc7e73024ea196c4c4c3e3cc",
+      "count": 10,
+      "hash": "0535462f77e2942c827df90d76b9c08e04d31acb0bb14f7c463ca6891a16cf50"
+    }
+  ]
+}

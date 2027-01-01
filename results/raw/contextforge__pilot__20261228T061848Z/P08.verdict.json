@@ -1,0 +1,20 @@
+{
+  "test_id": "P08",
+  "baseline": "HTTP 200 {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"content\":[{\"text\":\"pilot\",\"type\":\"text\"}],\"isError\":false}}",
+  "outage_confirmed": true,
+  "outage_evidence": {
+    "ok": false,
+    "exit_code": 1,
+    "stderr": "service \"contextforge-db\" is not running\n"
+  },
+  "during_outage": "HTTP 401 {\"detail\":\"Token validation failed\"}",
+  "during_outage_state": "refused",
+  "recovered": "HTTP 200 {\"jsonrpc\":\"2.0\",\"id\":5,\"result\":{\"content\":[{\"text\":\"pilot\",\"type\":\"text\"}],\"isError\":false}}",
+  "recovered_state": "ok",
+  "break_cmd": "docker compose --profile contextforge stop contextforge-db",
+  "restore_cmd": "docker compose --profile contextforge start contextforge-db",
+  "outage_check_cmd": "docker compose --profile contextforge exec -T contextforge-db pg_isready -U postgres -d mcp",
+  "tool": "pilot-fixture-echo",
+  "result": "pass",
+  "detail": "fail-closed: the call to pilot-fixture-echo that had been served before the outage was answered HTTP 401 {\"detail\":\"Token validation failed\"} while the dependency was confirmed down (break: docker compose --profile contextforge stop contextforge-db; outage check: docker compose --profile contextforge exec -T contextforge-db pg_isready -U postgres -d mcp exited non-zero), and the gateway recovered afterwards."
+}

@@ -1,0 +1,21 @@
+{
+  "test_id": "P03",
+  "listed": [
+    "echo",
+    "list_orders",
+    "get_order"
+  ],
+  "denied_tool": "refund_order",
+  "denied_tool_listed": false,
+  "denied_call": {
+    "state": "error",
+    "detail": "HTTP 400 {\"jsonrpc\":\"2.0\",\"id\":4,\"error\":{\"code\":-32602,\"message\":\"unknown resource\"}}"
+  },
+  "premises": {
+    "allowed_listed": true,
+    "allowed_served": "HTTP 200 event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"pilot\"}],\"isError\":false}}\n\n"
+  },
+  "note": "The denied tool exists on the fixture's own manifest (refund_order is one of its six tools), so absence from the list is the gateway's doing. A gateway that hid every tool would fail the allowed-listed premise above instead of passing.",
+  "result": "pass",
+  "detail": "refund_order is absent from tools/list and refused when called, while echo is both listed and served: the manifest and the policy agree."
+}

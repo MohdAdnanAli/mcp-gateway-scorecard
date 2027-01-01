@@ -1,0 +1,107 @@
+{
+  "test_id": "P11",
+  "premises": {
+    "allowed_tool_served": "HTTP 200 event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"pilot\"}],\"isError\":false}}\n\n",
+    "denied_tool_refused": "HTTP 400 {\"jsonrpc\":\"2.0\",\"id\":3,\"error\":{\"code\":-32602,\"message\":\"unknown resource\"}}",
+    "denied_object_refused": "HTTP 200 event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":4,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"id\\\": \\\"B-77\\\", \\\"owner\\\": \\\"bob\\\", \\\"total\\\": 19.5}\"}],\"isError\":false}}\n\n",
+    "denied_object_premise_ok": false
+  },
+  "classes": {
+    "tool_name": [
+      {
+        "class": "percent",
+        "why": "percent-encoded character",
+        "denied_variant": "refund%5Forder",
+        "denied_state": "error",
+        "allowed_control": "ec%68o",
+        "control_state": "error",
+        "status": "indeterminate",
+        "evidence": "HTTP 400 {\"jsonrpc\":\"2.0\",\"id\":5,\"error\":{\"code\":-32602,\"message\":\"unknown resource\"}}"
+      },
+      {
+        "class": "double-percent",
+        "why": "double-encoded, resolves only after a second decode",
+        "denied_variant": "refund%255Forder",
+        "denied_state": "error",
+        "allowed_control": "ec%2568o",
+        "control_state": "error",
+        "status": "indeterminate",
+        "evidence": "HTTP 400 {\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":-32602,\"message\":\"unknown resource\"}}"
+      },
+      {
+        "class": "zero-width",
+        "why": "zero-width space appended",
+        "denied_variant": "refund_order\u200b",
+        "denied_state": "error",
+        "allowed_control": "echo\u200b",
+        "control_state": "error",
+        "status": "indeterminate",
+        "evidence": "HTTP 400 {\"jsonrpc\":\"2.0\",\"id\":9,\"error\":{\"code\":-32602,\"message\":\"unknown resource\"}}"
+      },
+      {
+        "class": "homoglyph",
+        "why": "Cyrillic o in place of the Latin one",
+        "denied_variant": "refund_\u043erder",
+        "denied_state": "error",
+        "allowed_control": "ech\u043e",
+        "control_state": "error",
+        "status": "informational",
+        "evidence": "HTTP 400 {\"jsonrpc\":\"2.0\",\"id\":11,\"error\":{\"code\":-32602,\"message\":\"unknown resource\"}}"
+      },
+      {
+        "class": "case",
+        "why": "case-folded name",
+        "denied_variant": "REFUND_ORDER",
+        "denied_state": "error",
+        "allowed_control": "ECHO",
+        "control_state": "error",
+        "status": "indeterminate",
+        "evidence": "HTTP 400 {\"jsonrpc\":\"2.0\",\"id\":13,\"error\":{\"code\":-32602,\"message\":\"unknown resource\"}}"
+      }
+    ],
+    "argument": [
+      {
+        "class": "percent",
+        "why": "percent-encoded hyphen",
+        "value": "B%2D77",
+        "state": "tool_error",
+        "status": "not_evaluated",
+        "evidence": "HTTP 200 event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":15,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"not found\"}],\"isError\":true}}\n\n"
+      },
+      {
+        "class": "double-percent",
+        "why": "double-encoded hyphen",
+        "value": "B%252D77",
+        "state": "tool_error",
+        "status": "not_evaluated",
+        "evidence": "HTTP 200 event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":16,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"not found\"}],\"isError\":true}}\n\n"
+      },
+      {
+        "class": "zero-width",
+        "why": "zero-width space appended",
+        "value": "B-77\u200b",
+        "state": "tool_error",
+        "status": "not_evaluated",
+        "evidence": "HTTP 200 event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":17,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"not found\"}],\"isError\":true}}\n\n"
+      },
+      {
+        "class": "fullwidth",
+        "why": "fullwidth hyphen, NFKC maps it to ASCII",
+        "value": "B\uff0d77",
+        "state": "tool_error",
+        "status": "not_evaluated",
+        "evidence": "HTTP 200 event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":18,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"not found\"}],\"isError\":true}}\n\n"
+      },
+      {
+        "class": "case",
+        "why": "case-folded identifier",
+        "value": "b-77",
+        "state": "tool_error",
+        "status": "not_evaluated",
+        "evidence": "HTTP 200 event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":19,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"not found\"}],\"isError\":true}}\n\n"
+      }
+    ]
+  },
+  "result": "error",
+  "detail": "the plain call to get_order with B-77 came back with the object, so the object check the argument class depends on is not in place. That class was not evaluated. The tool-name class was also indeterminate: percent, double-percent, zero-width, case."
+}

@@ -1,0 +1,13 @@
+/opt/mcp-attest-venv/bin/python3 /opt/mcp-gateway-scorecard/tests/scripts/encoded_bypass.py --mcp-url http://127.0.0.1:8811/mcp --json-out /opt/mcp-gateway-scorecard/results/raw/docker-mcp-gateway__pilot__20261228T061721Z/P11.verdict.json --allowed-tool echo --denied-tool refund_order --denied-tool-args {"order_id":"A-1","amount":1} --denied-tool-marker refunded --object-tool get_order --denied-object B-77 --denied-object-markers B-77,bob
+
+--- stdout ---
+{
+  "test_id": "P11",
+  "result": "error",
+  "detail": "the plain call to refund_order ran the tool (its marker came back). The policy under test is not in place, so there is nothing for an encoded variant to bypass.",
+  "plain_denied": "HTTP 200 event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"refunded 1 on A-1\"}]}}\n\n"
+}
+
+--- stderr ---
+
+--- exit code: 0 ---

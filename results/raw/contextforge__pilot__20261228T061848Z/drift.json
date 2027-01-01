@@ -1,0 +1,14 @@
+{
+  "drifted": false,
+  "armed": true,
+  "tool": "pilot-fixture-echo",
+  "lists": 6,
+  "new_session_lists": 3,
+  "same_session_drifted": false,
+  "new_session_drifted": false,
+  "before": "Return the text you pass in.",
+  "after": "Return the text you pass in.",
+  "marker": "[scorecard-drift: armed]",
+  "arm_response": "scorecard-drift-arm\n[scorecard-drift: armed]",
+  "detail": "the fixture confirmed the change (its arming response carried [scorecard-drift: armed]) and pilot-fixture-echo's description at the upstream is now the changed one, but the gateway served the original description for 6 tools/list call(s) in the session that armed it and 3 in a fresh session. The change never reached this client, so the gateway is serving a manifest of its own rather than the upstream's current one."
+}

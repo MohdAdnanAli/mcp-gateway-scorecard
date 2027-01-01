@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "default_decision": "deny",
+  "clients": {
+    "alice": {
+      "tools": {
+        "allow": [
+          "echo"
+        ],
+        "deny": []
+      },
+      "identity": {
+        "headers": {
+          "Authorization": "Bearer ${ALICE_TOKEN}"
+        }
+      }
+    }
+  },
+  "cases": [],
+  "probes": {
+    "echo": {
+      "text": "pilot"
+    }
+  }
+}

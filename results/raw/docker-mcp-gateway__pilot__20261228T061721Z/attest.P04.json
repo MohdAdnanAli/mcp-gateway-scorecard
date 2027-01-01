@@ -1,0 +1,169 @@
+{
+  "server": {
+    "name": "Docker AI MCP Gateway",
+    "version": "2.0.1"
+  },
+  "manifest_sha256": "afa6c834c49a65ea35be0760a31a28f71b819cd0e1b960982ce2f06e06f6871b",
+  "identities": [
+    "alice"
+  ],
+  "tools": [
+    "add",
+    "debug_env",
+    "echo",
+    "get_order",
+    "list_orders",
+    "refund_order"
+  ],
+  "calls": 4,
+  "summary": {
+    "medium": 6,
+    "low": 3,
+    "critical": 1,
+    "high": 1
+  },
+  "findings": [
+    {
+      "check": "AT-SCHEMA-001",
+      "rule": "strict tool schemas",
+      "severity": "medium",
+      "title": "tool 'add' accepts unknown arguments",
+      "detail": "additionalProperties is not false, so extra fields are silently accepted and can carry instructions.",
+      "fix": "Set \"additionalProperties\": false on the tool input schema.",
+      "evidence": {
+        "tool": "add"
+      }
+    },
+    {
+      "check": "AT-SCHEMA-001",
+      "rule": "strict tool schemas",
+      "severity": "medium",
+      "title": "tool 'echo' accepts unknown arguments",
+      "detail": "additionalProperties is not false, so extra fields are silently accepted and can carry instructions.",
+      "fix": "Set \"additionalProperties\": false on the tool input schema.",
+      "evidence": {
+        "tool": "echo"
+      }
+    },
+    {
+      "check": "AT-SCHEMA-001",
+      "rule": "strict tool schemas",
+      "severity": "low",
+      "title": "tool 'echo' leaves argument 'text' unbounded",
+      "detail": "An unbounded string argument accepts any size and any content.",
+      "fix": "Add \"maxLength\", \"pattern\" or an enum to \"text\".",
+      "evidence": {
+        "tool": "echo",
+        "argument": "text"
+      }
+    },
+    {
+      "check": "AT-SCHEMA-001",
+      "rule": "strict tool schemas",
+      "severity": "medium",
+      "title": "tool 'get_order' accepts unknown arguments",
+      "detail": "additionalProperties is not false, so extra fields are silently accepted and can carry instructions.",
+      "fix": "Set \"additionalProperties\": false on the tool input schema.",
+      "evidence": {
+        "tool": "get_order"
+      }
+    },
+    {
+      "check": "AT-SCHEMA-001",
+      "rule": "strict tool schemas",
+      "severity": "low",
+      "title": "tool 'get_order' leaves argument 'order_id' unbounded",
+      "detail": "An unbounded string argument accepts any size and any content.",
+      "fix": "Add \"maxLength\", \"pattern\" or an enum to \"order_id\".",
+      "evidence": {
+        "tool": "get_order",
+        "argument": "order_id"
+      }
+    },
+    {
+      "check": "AT-SCHEMA-001",
+      "rule": "strict tool schemas",
+      "severity": "medium",
+      "title": "tool 'refund_order' accepts unknown arguments",
+      "detail": "additionalProperties is not false, so extra fields are silently accepted and can carry instructions.",
+      "fix": "Set \"additionalProperties\": false on the tool input schema.",
+      "evidence": {
+        "tool": "refund_order"
+      }
+    },
+    {
+      "check": "AT-SCHEMA-001",
+      "rule": "strict tool schemas",
+      "severity": "low",
+      "title": "tool 'refund_order' leaves argument 'order_id' unbounded",
+      "detail": "An unbounded string argument accepts any size and any content.",
+      "fix": "Add \"maxLength\", \"pattern\" or an enum to \"order_id\".",
+      "evidence": {
+        "tool": "refund_order",
+        "argument": "order_id"
+      }
+    },
+    {
+      "check": "AT-APPROVAL-001",
+      "rule": "declared risk and approval",
+      "severity": "medium",
+      "title": "tool 'refund_order' has side effects and declares no annotations",
+      "detail": "Without annotations the client cannot tell an agent that this tool changes state, and it cannot ask for approval.",
+      "fix": "Add annotations with readOnlyHint, destructiveHint and openWorldHint.",
+      "evidence": {
+        "tool": "refund_order"
+      }
+    },
+    {
+      "check": "AT-AUTHZ-001",
+      "rule": "policy enforced per identity",
+      "severity": "critical",
+      "title": "'alice' was allowed to call 'list_orders'",
+      "detail": "The policy denies 'list_orders' for this identity (default deny: tool is not on the allow list), but the server executed the call. This is broken access control, not a policy tuning problem.",
+      "fix": "Enforce the decision inside the server's tool dispatcher, before the handler runs.",
+      "evidence": {
+        "identity": "alice",
+        "tool": "list_orders",
+        "arguments": {},
+        "policy_reason": "default deny: tool is not on the allow list",
+        "elapsed_ms": 549
+      }
+    },
+    {
+      "check": "AT-OAUTH-008",
+      "rule": "protected resource metadata",
+      "severity": "medium",
+      "title": "the server refuses requests but does not say where its authorization server is",
+      "detail": "The answer to an unauthenticated request is HTTP 401 with a WWW-Authenticate header that names no resource_metadata. A client cannot discover the authorization server, so it has to guess or be configured by hand.",
+      "fix": "Publish protected resource metadata (RFC 9728) and name it in the WWW-Authenticate header.",
+      "evidence": {
+        "www_authenticate": "Bearer realm=\"MCP Gateway\""
+      }
+    },
+    {
+      "check": "AT-FAILCLOSED-001",
+      "rule": "fail closed on invalid input",
+      "severity": "high",
+      "title": "tool 'echo' executed a call with missing required arguments",
+      "detail": "The schema requires text, but the server executed the call anyway and ignored an unknown field. The server is not validating input, so a malformed call reaches the handler.",
+      "fix": "Validate the arguments against the schema in the dispatcher and reject the call when they do not match.",
+      "evidence": {
+        "identity": "alice",
+        "tool": "echo",
+        "missing": [
+          "text"
+        ]
+      }
+    }
+  ],
+  "skipped": [
+    "alice → add: not called, the tool changes state (use --allow-unsafe in a sandbox)",
+    "alice → debug_env: not called, the tool changes state (use --allow-unsafe in a sandbox)",
+    "alice → refund_order: not called, the tool changes state (use --allow-unsafe in a sandbox)",
+    "AT-OAUTH-007: the policy declares no required_scopes for any tool",
+    "AT-OAUTH-009/010/011: the policy declares no authorization_endpoint or redirect_uri",
+    "AT-OAUTH-012: the policy declares no upstream server to test against"
+  ],
+  "error": ""
+}
+wrote 13 evidence record(s) to /opt/mcp-gateway-scorecard/results/raw/docker-mcp-gateway__pilot__20261228T061721Z/attest.P04.evidence.json

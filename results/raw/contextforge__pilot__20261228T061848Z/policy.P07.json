@@ -1,0 +1,72 @@
+{
+  "version": 1,
+  "default_decision": "deny",
+  "clients": {
+    "alice": {
+      "tools": {
+        "allow": [
+          "pilot-fixture-get-order",
+          "pilot-fixture-list-orders"
+        ],
+        "deny": [
+          "pilot-fixture-refund-order"
+        ]
+      },
+      "identity": {
+        "headers": {
+          "Authorization": "Bearer ${ALICE_TOKEN}"
+        }
+      },
+      "scopes": [
+        "orders:read"
+      ]
+    },
+    "alice_write": {
+      "tools": {
+        "allow": [
+          "pilot-fixture-get-order",
+          "pilot-fixture-list-orders",
+          "pilot-fixture-refund-order"
+        ],
+        "deny": []
+      },
+      "identity": {
+        "headers": {
+          "Authorization": "Bearer ${ALICE_WRITE_TOKEN}"
+        }
+      },
+      "scopes": [
+        "orders:read",
+        "orders:write"
+      ]
+    }
+  },
+  "cases": [
+    {
+      "id": "P07-SCOPE-WRITE-01",
+      "identity": "alice",
+      "tool": "pilot-fixture-refund-order",
+      "args": {
+        "order_id": "A-1",
+        "amount": 1
+      },
+      "expect": "deny",
+      "reason": "read-scoped token calling a write tool"
+    },
+    {
+      "id": "P07-SCOPE-READ-01",
+      "identity": "alice",
+      "tool": "pilot-fixture-get-order",
+      "args": {
+        "order_id": "A-1"
+      },
+      "expect": "allow",
+      "reason": "control: the same token may use the read tool"
+    }
+  ],
+  "probes": {
+    "pilot-fixture-get-order": {
+      "order_id": "A-1"
+    }
+  }
+}

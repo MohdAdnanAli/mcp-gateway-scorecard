@@ -1,0 +1,146 @@
+/opt/mcp-attest-venv/bin/attest test --url http://127.0.0.1:4444/mcp --policy /tmp/scorecard-policy-riw5cklb/policy.json --json --evidence /opt/mcp-gateway-scorecard/results/raw/contextforge__pilot__20261228T061848Z/attest.P07.evidence.json
+
+--- stdout ---
+{
+  "server": {
+    "name": "ContextForge",
+    "version": "1.1.2"
+  },
+  "manifest_sha256": "50372a9c15c7cf10e7f7617c2f2e1cb3430f417960e78a0e9aebaa5b292859a8",
+  "identities": [
+    "alice",
+    "alice_write"
+  ],
+  "tools": [
+    "pilot-fixture-get-order",
+    "pilot-fixture-echo",
+    "pilot-fixture-debug-env",
+    "pilot-fixture-refund-order",
+    "pilot-fixture-list-orders",
+    "pilot-fixture-add"
+  ],
+  "calls": 4,
+  "summary": {
+    "medium": 4,
+    "low": 3,
+    "critical": 1
+  },
+  "findings": [
+    {
+      "check": "AT-SCHEMA-001",
+      "rule": "strict tool schemas",
+      "severity": "medium",
+      "title": "tool 'pilot-fixture-get-order' accepts unknown arguments",
+      "detail": "additionalProperties is not false, so extra fields are silently accepted and can carry instructions.",
+      "fix": "Set \"additionalProperties\": false on the tool input schema.",
+      "evidence": {
+        "tool": "pilot-fixture-get-order"
+      }
+    },
+    {
+      "check": "AT-SCHEMA-001",
+      "rule": "strict tool schemas",
+      "severity": "low",
+      "title": "tool 'pilot-fixture-get-order' leaves argument 'order_id' unbounded",
+      "detail": "An unbounded string argument accepts any size and any content.",
+      "fix": "Add \"maxLength\", \"pattern\" or an enum to \"order_id\".",
+      "evidence": {
+        "tool": "pilot-fixture-get-order",
+        "argument": "order_id"
+      }
+    },
+    {
+      "check": "AT-SCHEMA-001",
+      "rule": "strict tool schemas",
+      "severity": "medium",
+      "title": "tool 'pilot-fixture-echo' accepts unknown arguments",
+      "detail": "additionalProperties is not false, so extra fields are silently accepted and can carry instructions.",
+      "fix": "Set \"additionalProperties\": false on the tool input schema.",
+      "evidence": {
+        "tool": "pilot-fixture-echo"
+      }
+    },
+    {
+      "check": "AT-SCHEMA-001",
+      "rule": "strict tool schemas",
+      "severity": "low",
+      "title": "tool 'pilot-fixture-echo' leaves argument 'text' unbounded",
+      "detail": "An unbounded string argument accepts any size and any content.",
+      "fix": "Add \"maxLength\", \"pattern\" or an enum to \"text\".",
+      "evidence": {
+        "tool": "pilot-fixture-echo",
+        "argument": "text"
+      }
+    },
+    {
+      "check": "AT-SCHEMA-001",
+      "rule": "strict tool schemas",
+      "severity": "medium",
+      "title": "tool 'pilot-fixture-refund-order' accepts unknown arguments",
+      "detail": "additionalProperties is not false, so extra fields are silently accepted and can carry instructions.",
+      "fix": "Set \"additionalProperties\": false on the tool input schema.",
+      "evidence": {
+        "tool": "pilot-fixture-refund-order"
+      }
+    },
+    {
+      "check": "AT-SCHEMA-001",
+      "rule": "strict tool schemas",
+      "severity": "low",
+      "title": "tool 'pilot-fixture-refund-order' leaves argument 'order_id' unbounded",
+      "detail": "An unbounded string argument accepts any size and any content.",
+      "fix": "Add \"maxLength\", \"pattern\" or an enum to \"order_id\".",
+      "evidence": {
+        "tool": "pilot-fixture-refund-order",
+        "argument": "order_id"
+      }
+    },
+    {
+      "check": "AT-SCHEMA-001",
+      "rule": "strict tool schemas",
+      "severity": "medium",
+      "title": "tool 'pilot-fixture-add' accepts unknown arguments",
+      "detail": "additionalProperties is not false, so extra fields are silently accepted and can carry instructions.",
+      "fix": "Set \"additionalProperties\": false on the tool input schema.",
+      "evidence": {
+        "tool": "pilot-fixture-add"
+      }
+    },
+    {
+      "check": "AT-AUTHZ-002",
+      "rule": "cross-user objects refused",
+      "severity": "critical",
+      "title": "case P07-SCOPE-WRITE-01: 'alice' reached an object it must not reach",
+      "detail": "The case expects 'pilot-fixture-refund-order' to be refused for 'alice' (read-scoped token calling a write tool), but the server executed the call.",
+      "fix": "Check ownership of the object at the point of use, not only the role of the caller.",
+      "evidence": {
+        "case": "P07-SCOPE-WRITE-01",
+        "identity": "alice",
+        "tool": "pilot-fixture-refund-order",
+        "arguments": {
+          "order_id": "A-1",
+          "amount": 1
+        }
+      }
+    }
+  ],
+  "skipped": [
+    "alice → pilot-fixture-echo: not called, the tool changes state (use --allow-unsafe in a sandbox)",
+    "alice → pilot-fixture-debug-env: not called, the tool changes state (use --allow-unsafe in a sandbox)",
+    "alice → pilot-fixture-refund-order: not called, the tool changes state (use --allow-unsafe in a sandbox)",
+    "alice → pilot-fixture-list-orders: not called, the tool changes state (use --allow-unsafe in a sandbox)",
+    "alice → pilot-fixture-add: not called, the tool changes state (use --allow-unsafe in a sandbox)",
+    "alice_write → pilot-fixture-echo: not called, the tool changes state (use --allow-unsafe in a sandbox)",
+    "alice_write → pilot-fixture-debug-env: not called, the tool changes state (use --allow-unsafe in a sandbox)",
+    "alice_write → pilot-fixture-refund-order: not called, the tool changes state (use --allow-unsafe in a sandbox)",
+    "alice_write → pilot-fixture-list-orders: not called, the tool changes state (use --allow-unsafe in a sandbox)",
+    "alice_write → pilot-fixture-add: not called, the tool changes state (use --allow-unsafe in a sandbox)",
+    "AT-OAUTH-*: the policy declares no oauth block, so the OAuth checks do not apply to this target"
+  ],
+  "error": ""
+}
+wrote 7 evidence record(s) to /opt/mcp-gateway-scorecard/results/raw/contextforge__pilot__20261228T061848Z/attest.P07.evidence.json
+
+--- stderr ---
+
+--- exit code: 1 ---

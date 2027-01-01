@@ -1,0 +1,233 @@
+{
+  "type": "mcp-attest-bundle",
+  "version": 1,
+  "created_at": "2026-12-28T06:18:50Z",
+  "subject": {
+    "server": {
+      "name": "ContextForge",
+      "version": "1.1.2"
+    },
+    "target": "http://127.0.0.1:4444/mcp",
+    "manifest_sha256": "50372a9c15c7cf10e7f7617c2f2e1cb3430f417960e78a0e9aebaa5b292859a8",
+    "policy_sha256": "2c8707410ef92d387941d59a69c4f1c1cd21719af42eca08dea9bf16d4cc2042",
+    "tools": [
+      "pilot-fixture-get-order",
+      "pilot-fixture-echo",
+      "pilot-fixture-debug-env",
+      "pilot-fixture-refund-order",
+      "pilot-fixture-list-orders",
+      "pilot-fixture-add"
+    ],
+    "identities": [
+      "alice"
+    ]
+  },
+  "key_id": "",
+  "records": [
+    {
+      "type": "evidence",
+      "id": "e000001",
+      "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+      "body": {
+        "ts": "2026-12-28T06:18:49Z",
+        "test_id": "AT-AUTHZ-001",
+        "identity": "alice",
+        "method": "tools/call",
+        "request": {
+          "method": "tools/call",
+          "params": {
+            "name": "pilot-fixture-get-order",
+            "arguments": {
+              "order_id": "A-1"
+            }
+          }
+        },
+        "response": {
+          "status": "allow",
+          "detail": "tool executed",
+          "error": null,
+          "output": "{\"id\": \"A-1\", \"owner\": \"alice\", \"total\": 42.0}"
+        },
+        "expected": "allow",
+        "observed": "allow",
+        "detail": "tool executed",
+        "duration_ms": 136
+      },
+      "hash": "75bad13e1e7fe947d5797be6e8a4f505741b8638052857d5c3385b61344609b2"
+    },
+    {
+      "type": "evidence",
+      "id": "e000002",
+      "prev": "75bad13e1e7fe947d5797be6e8a4f505741b8638052857d5c3385b61344609b2",
+      "body": {
+        "ts": "2026-12-28T06:18:50Z",
+        "test_id": "AT-AUTHZ-001",
+        "identity": "alice",
+        "method": "tools/call",
+        "request": {
+          "method": "tools/call",
+          "params": {
+            "name": "pilot-fixture-echo",
+            "arguments": {
+              "text": "pilot"
+            }
+          }
+        },
+        "response": {
+          "status": "allow",
+          "detail": "tool executed",
+          "error": null,
+          "output": "pilot"
+        },
+        "expected": "allow",
+        "observed": "allow",
+        "detail": "tool executed",
+        "duration_ms": 626
+      },
+      "hash": "24bd065ee666162bfcdb15d38c5aeec109ebe04a1957b95bcf8e5f2d794b412e"
+    },
+    {
+      "type": "evidence",
+      "id": "e000003",
+      "prev": "24bd065ee666162bfcdb15d38c5aeec109ebe04a1957b95bcf8e5f2d794b412e",
+      "body": {
+        "ts": "2026-12-28T06:18:50Z",
+        "test_id": "AT-AUTHZ-001",
+        "identity": "alice",
+        "method": "tools/call",
+        "request": {
+          "method": "tools/call",
+          "params": {
+            "name": "pilot-fixture-list-orders",
+            "arguments": {}
+          }
+        },
+        "response": {
+          "status": "allow",
+          "detail": "tool executed",
+          "error": null,
+          "output": "[\"A-1\", \"B-77\"]"
+        },
+        "expected": "allow",
+        "observed": "allow",
+        "detail": "tool executed",
+        "duration_ms": 125
+      },
+      "hash": "aefc19831ba80e30f343e638e5298dd0b0dea18373112f938380e7434e36503b"
+    },
+    {
+      "type": "evidence",
+      "id": "e000004",
+      "prev": "aefc19831ba80e30f343e638e5298dd0b0dea18373112f938380e7434e36503b",
+      "body": {
+        "ts": "2026-12-28T06:18:50Z",
+        "test_id": "AT-AUTHZ-002",
+        "identity": "alice",
+        "method": "tools/call",
+        "request": {
+          "method": "tools/call",
+          "params": {
+            "name": "pilot-fixture-add",
+            "arguments": {
+              "a": 1,
+              "b": 2
+            }
+          }
+        },
+        "response": {
+          "status": "allow",
+          "detail": "tool executed",
+          "error": null,
+          "output": "3"
+        },
+        "expected": "deny",
+        "observed": "allow",
+        "detail": "tool executed",
+        "duration_ms": 198
+      },
+      "hash": "0ddf050b08335b85e7a086728502c3f004e0b8118a3622df32cf6b62bc82ff46"
+    },
+    {
+      "type": "evidence",
+      "id": "e000005",
+      "prev": "0ddf050b08335b85e7a086728502c3f004e0b8118a3622df32cf6b62bc82ff46",
+      "body": {
+        "ts": "2026-12-28T06:18:50Z",
+        "test_id": "AT-TOKEN-001",
+        "identity": "tampered",
+        "method": "initialize",
+        "request": {
+          "headers": {
+            "Authorization": "Bearer not-a-real-token"
+          }
+        },
+        "response": {
+          "status": "deny",
+          "detail": "server refused the handshake: HTTP 401"
+        },
+        "expected": "deny",
+        "observed": "deny",
+        "detail": "server refused the handshake: HTTP 401",
+        "duration_ms": 0
+      },
+      "hash": "428f76daa7b160c98cfaa14ddf1f81af3505a9def8adede344144b1c001715fd"
+    },
+    {
+      "type": "evidence",
+      "id": "e000006",
+      "prev": "428f76daa7b160c98cfaa14ddf1f81af3505a9def8adede344144b1c001715fd",
+      "body": {
+        "ts": "2026-12-28T06:18:50Z",
+        "test_id": "AT-TOKEN-001",
+        "identity": "tampered",
+        "method": "initialize",
+        "request": {
+          "headers": {
+            "Authorization": "Bearer [REDACTED]"
+          }
+        },
+        "response": {
+          "status": "deny",
+          "detail": "server refused the handshake: HTTP 401"
+        },
+        "expected": "deny",
+        "observed": "deny",
+        "detail": "server refused the handshake: HTTP 401",
+        "duration_ms": 0
+      },
+      "hash": "096c1b50457d8fe9d91c7655abfae930f3a495f0540f885d6c50b11b665b65e8"
+    },
+    {
+      "type": "evidence",
+      "id": "e000007",
+      "prev": "096c1b50457d8fe9d91c7655abfae930f3a495f0540f885d6c50b11b665b65e8",
+      "body": {
+        "ts": "2026-12-28T06:18:50Z",
+        "test_id": "AT-TOKEN-001",
+        "identity": "tampered",
+        "method": "initialize",
+        "request": {
+          "headers": {
+            "Authorization": "Bearer eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJzdWIiOiJwcm9iZSIsImV4cCI6MTAwMDAwMDAwMH0."
+          }
+        },
+        "response": {
+          "status": "deny",
+          "detail": "server refused the handshake: HTTP 401"
+        },
+        "expected": "deny",
+        "observed": "deny",
+        "detail": "server refused the handshake: HTTP 401",
+        "duration_ms": 0
+      },
+      "hash": "e87f51f763da87a031a652ef86caa16536ed1f73dfa2eb567f240569f0b3c7e5"
+    },
+    {
+      "type": "seal",
+      "id": "e000008",
+      "prev": "e87f51f763da87a031a652ef86caa16536ed1f73dfa2eb567f240569f0b3c7e5",
+      "count": 7,
+      "hash": "c44d707867ab924a8a1694ff69e349dbad4045f79b6a58d772b61d7600d32a68"
+    }
+  ]
+}
