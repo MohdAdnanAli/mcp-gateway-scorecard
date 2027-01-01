@@ -3,7 +3,11 @@
 dist/
 __pycache__/
 *.pyc
-results/**/raw/
+results/raw/*
+!results/raw/agentgateway__pilot__20261228T061949Z/
+!results/raw/contextforge__pilot__20261228T061848Z/
+!results/raw/docker-mcp-gateway__pilot__20261228T061721Z/
+!results/raw/microsoft__pilot__20261228T061924Z
 !results/.gitkeep
 !results/example.not-run.json
 .venv/
